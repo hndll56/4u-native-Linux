@@ -20,6 +20,8 @@ struct PrepareRequest {
     std::string compiler;  // --cc; empty: build_game.py's choice
     bool fetch_compiler = false;
     std::filesystem::path mods_user_dir;  // --mods <dir> (parent of load/mods); empty: --no-mods
+    bool rebuild_only = false;            // rebuild only code/mh4u_code_native.{so,id} for target_profile_dir
+    std::filesystem::path target_profile_dir;
     std::filesystem::path log_file;  // empty: none
 };
 

@@ -109,15 +109,60 @@ void Preparation::Run(const PrepareRequest& request) {
         Finish(cancel_ ? PrepareState::Cancelled : PrepareState::Failed, cancel_ ? "cancelled" : why);
     };
 
-    Stage(1, "Reading the game files");
-    const DumpFile game = Classify(request.game), update = Classify(request.update);
-    error = PairProblem(game, update);
-    if (!error.empty()) return fail(error);
     std::error_code ec;
     fs::create_directories(request.profiles, ec);
     if (!ec && !fs::create_directory(staging, ec) && !ec) ec = std::make_error_code(std::errc::file_exists);
     if (ec) return fail("cannot create " + staging.string() + ": " + ec.message());
     if (!std::ofstream(staging / kMarker)) return fail("cannot write in " + staging.string());
+
+    if (request.rebuild_only) {
+        Stage(1, "Checking update dump and target profile");
+        if (request.update.empty() || !fs::is_regular_file(request.update, ec)) {
+            return fail("select your Update v1.1 (.cia) dump first");
+        }
+        const fs::path code_dir = request.target_profile_dir / "code";
+        if (!fs::is_directory(request.target_profile_dir, ec)) {
+            return fail("target profile folder missing: " + request.target_profile_dir.string());
+        }
+        if (cancel_) return fail("cancelled");
+
+        Stage(2, "Rebuilding mh4u_code_native.so (this takes a while)");
+        if (!Recompile(request, staging / "work", &error)) return fail(error);
+
+        Stage(3, "Installing rebuilt code library");
+        const fs::path built = staging / "work" / "recomp" / "linux";
+        fs::create_directories(code_dir, ec);
+        error = CheckCodeLibrary(built / (std::string(kLibrary) + ".so"));
+        if (!error.empty()) return fail(error);
+        for (const char* ext : {".so", ".id"}) {
+            const fs::path dst = code_dir / (std::string(kLibrary) + ext);
+            const fs::path bak = code_dir / (std::string(kLibrary) + ext + ".bak");
+            if (fs::exists(dst, ec)) {
+                fs::copy_file(dst, bak, fs::copy_options::overwrite_existing, ec);
+                ec.clear();
+            }
+            const fs::path src = built / (std::string(kLibrary) + ext);
+            fs::rename(src, dst, ec);
+            if (ec) {
+                // cross-device fallback
+                ec.clear();
+                fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
+                if (ec) return fail("cannot install " + dst.string() + ": " + ec.message());
+            }
+        }
+        fs::remove_all(staging / "work", ec);
+        fs::remove(staging / kMarker, ec);
+        fs::remove_all(staging, ec);
+        std::lock_guard lock(mutex_);
+        status_.profile_id = request.target_profile_dir.filename().string();
+        status_.state = PrepareState::Done;
+        return;
+    }
+
+    Stage(1, "Reading the game files");
+    const DumpFile game = Classify(request.game), update = Classify(request.update);
+    error = PairProblem(game, update);
+    if (!error.empty()) return fail(error);
     // (into the new staging folder only: PrepareGameFolder overwrites and removes files in its target)
     if (!mh4n::fs::dump::PrepareGameFolder(game.path.string(), update.path.string(), (staging / "game").string(),
                                            &error)) {

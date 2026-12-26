@@ -169,6 +169,7 @@ bool LoadHeavenfallConfig(const fs::path& file, HeavenfallConfig* out, std::vect
     }
     str("source_path", &out->source_path);
     str("rom_path", &out->rom_path);
+    str("update_rom_path", &out->update_rom_path);
     str("xx_rom_path", &out->xx_rom_path);
 
     flag("layered_equipment", &out->layered_equipment);
@@ -210,6 +211,7 @@ bool SaveHeavenfallConfig(const fs::path& file, const HeavenfallConfig& c, std::
         {"hud_scale", c.hud_scale},
         {"source_path", c.source_path},
         {"rom_path", c.rom_path},
+        {"update_rom_path", c.update_rom_path},
         {"xx_rom_path", c.xx_rom_path},
         {"layered_equipment", flag(c.layered_equipment)},
         {"layered_by_rank", flag(c.layered_by_rank)},

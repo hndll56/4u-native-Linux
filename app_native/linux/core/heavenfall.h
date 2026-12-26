@@ -49,6 +49,7 @@ struct HeavenfallConfig {
     std::string hud_scale = "70";    // 50, 60, 70, 80, 90, 100
     std::string source_path;         // path to extracted Heavenfall dir or 4u-heavenfall-mod-beta-main.zip
     std::string rom_path;            // optional decrypted .3ds/.cci/.cxi for building custom mod
+    std::string update_rom_path;     // optional MH4U Update v1.1 .cia for rebuilding mh4u_code_native.so
     std::string xx_rom_path;         // optional MH XX decrypted dump for Layered Gear/Jukebox XX
 
     // Core module toggles (matching core/app/cli.py)

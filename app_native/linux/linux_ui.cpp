@@ -515,6 +515,12 @@ void Ui::DrawLibrary(Requests* out) {
             Refresh();
         }
         ImGui::SameLine();
+        if (ImGui::SmallButton("Rebuild Code")) {
+            settings_->last_profile = p.id;
+            Save(out);
+            ShowSettingsTab(SettingsTab::Mods);
+        }
+        ImGui::SameLine();
         theme::PushCrimsonButton();
         if (ImGui::SmallButton("Remove")) {
             remove_id_ = p.id;
@@ -1195,7 +1201,66 @@ void Ui::DrawTabMods() {
     if (ImGui::SmallButton("Rescan")) hf_scanned_ = false;
 
     TextField("Game ROM (.3ds/.cci/.cxi)", &hf.rom_path, 400.0f);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Browse##hfrom")) Browse(&hf.rom_path, false);
+    TextField("Update v1.1 (.cia)", &hf.update_rom_path, 400.0f);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Browse##hfupd")) Browse(&hf.update_rom_path, false);
     TextField("MH XX ROM (optional)", &hf.xx_rom_path, 400.0f);
+
+    // One-click Rebuild Code Library for the selected profile
+    const PrepareStatus pstat = preparation_->Status();
+    const bool busy = (pstat.state == PrepareState::Running);
+    ImGui::SeparatorText("Rebuild Game Code Library");
+    std::string active_id = settings_->last_profile;
+    if (active_id.empty() && !profiles_.empty()) active_id = profiles_.front().id;
+    ImGui::Text("Target profile: %s", active_id.empty() ? "(none — add a game first)" : active_id.c_str());
+    ImGui::BeginDisabled(busy || active_id.empty() || hf.update_rom_path.empty());
+    theme::PushGoldButton();
+    if (ImGui::Button("Rebuild Code Library (with active mods)", ImVec2(320.0f, 34.0f))) {
+        std::string serr;
+        SaveHeavenfallConfig(paths_->heavenfall_file, hf, &serr);
+        PrepareRequest req;
+        req.rebuild_only = true;
+        req.target_profile_dir = paths_->profiles / active_id;
+        req.update = hf.update_rom_path;
+        req.profiles = paths_->profiles;
+        req.tools = settings_->tools_dir.empty() ? MH4U_LINUX_TOOLS_DIR : settings_->tools_dir;
+        req.compiler = settings_->compiler;
+        req.fetch_compiler = settings_->fetch_compiler;
+        req.mods_user_dir = hf_status_.mod_enabled_in_order ? paths_->user : std::filesystem::path{};
+        req.log_file = paths_->prepare_log;
+        if (!preparation_->Start(req)) {
+            error_ = "Another preparation or rebuild is already running.";
+        } else {
+            notice_ = "Rebuilding mh4u_code_native.so in the background...";
+        }
+    }
+    theme::PopGoldButton();
+    ImGui::EndDisabled();
+    if (hf.update_rom_path.empty()) {
+        ImGui::TextDisabled("Select your MH4U Update v1.1 (.cia) file above to enable one-click rebuild.");
+    }
+    if (busy) {
+        const float frac = pstat.steps > 0 ? static_cast<float>(pstat.step) / pstat.steps : 0.0f;
+        ImGui::TextColored(theme::kGoldBright, "Step %d/%d: %s", pstat.step, pstat.steps, pstat.stage.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Cancel##rebuild")) preparation_->Cancel();
+        ImGui::ProgressBar(frac, ImVec2(-1.0f, 8.0f), "");
+    }
+    if (pstat.state == PrepareState::Done) {
+        Wrapped(theme::kJade, "Code library rebuilt successfully. Backup saved as .so.bak / .id.bak.");
+    }
+    if (pstat.state == PrepareState::Failed) {
+        Wrapped(theme::kCrimsonBright, "Rebuild failed: " + pstat.error);
+    }
+    if (!pstat.log.empty() && ImGui::CollapsingHeader("Recompiler log", ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::BeginChild("##hf_log", ImVec2(0.0f, 130.0f), ImGuiChildFlags_Borders,
+                          ImGuiWindowFlags_HorizontalScrollbar);
+        for (const std::string& line : pstat.log) ImGui::TextUnformatted(line.c_str());
+        if (busy) ImGui::SetScrollHereY(1.0f);
+        ImGui::EndChild();
+    }
 
     if (ImGui::Button("Enable in load_order.txt")) {
         std::string err;

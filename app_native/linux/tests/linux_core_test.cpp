@@ -272,6 +272,7 @@ void TestHeavenfall(const fs::path& tmp) {
     hf.cheats_enabled = true;
     hf.cheat_no_bloom_dof = true;
     hf.cheat_fov = 65;
+    hf.update_rom_path = "/tmp/update_v11.cia";
     const fs::path hf_ini = tmp / "heavenfall.ini";
     std::string err;
     Check(linux_port::SaveHeavenfallConfig(hf_ini, hf, &err), "save heavenfall.ini");
@@ -279,6 +280,7 @@ void TestHeavenfall(const fs::path& tmp) {
     Check(linux_port::LoadHeavenfallConfig(hf_ini, &hf2, nullptr), "load heavenfall.ini");
     Check(hf2.enabled && hf2.single_screen && hf2.hud_scale == "80", "heavenfall core settings round-trip");
     Check(hf2.cheats_enabled && hf2.cheat_no_bloom_dof && hf2.cheat_fov == 65, "heavenfall cheat settings round-trip");
+    Check(hf2.update_rom_path == "/tmp/update_v11.cia", "heavenfall update_rom_path round-trip");
 
     const auto cli = linux_port::BuildHeavenfallCliArgs(hf2, tmp / "mh4u.3ds", tmp / "out_mod");
     auto has = [&](const std::string& tok) {
