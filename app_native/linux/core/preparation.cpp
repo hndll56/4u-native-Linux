@@ -166,6 +166,11 @@ bool Preparation::Recompile(const PrepareRequest& request, const fs::path& out, 
     }
     std::vector<std::string> args = {request.python, "-u", script.string(), "--linux", "--dump",
                                      Classify(request.update).path.string(), "--out", out.string()};
+    if (!request.mods_user_dir.empty()) {
+        args.insert(args.end(), {"--mods", request.mods_user_dir.string()});
+    } else {
+        args.push_back("--no-mods");
+    }
     if (!request.compiler.empty()) args.insert(args.end(), {"--cc", request.compiler});
     if (request.fetch_compiler) args.push_back("--fetch-compiler");
     std::vector<char*> argv;

@@ -633,6 +633,11 @@ void Ui::DrawAdd() {
             Wrapped(theme::kCrimsonBright, source_.problem);
         } else {
             ImGui::TextWrapped("The recompiler checks that the update's version is one the port supports.");
+            if (heavenfall_ && heavenfall_->enabled) {
+                Wrapped(theme::kAmber,
+                        "Active code mods detected: game code will be recompiled with enabled mods from " +
+                            (paths_->user / "load" / "mods").string());
+            }
             TextField("Profile name (optional)", &name_, 360.0f);
             ImGui::BeginDisabled(busy);
             theme::PushGoldButton();
@@ -645,6 +650,9 @@ void Ui::DrawAdd() {
                 request.tools = settings_->tools_dir.empty() ? MH4U_LINUX_TOOLS_DIR : settings_->tools_dir;
                 request.compiler = settings_->compiler;
                 request.fetch_compiler = settings_->fetch_compiler;
+                if (heavenfall_ && heavenfall_->enabled) {
+                    request.mods_user_dir = paths_->user;
+                }
                 request.log_file = paths_->prepare_log;
                 preparation_->Start(request);
             }
@@ -1157,6 +1165,11 @@ void Ui::DrawTabMods() {
     ImGui::TextWrapped("%s", hf_status_.summary.c_str());
     if (!hf_status_.error.empty()) Wrapped(theme::kCrimsonBright, hf_status_.error);
 
+    if (hf_status_.has_code_mod) {
+        Wrapped(theme::kAmber,
+                "Code mod detected (exefs/code.bin or exheader.bin). After enabling or disabling Heavenfall, "
+                "you must prepare/rebuild the game profile with Heavenfall active so mh4u_code_native.so matches the patched CRC32.");
+    }
     ImGui::Spacing();
     ImGui::Checkbox("Enable Heavenfall Mod Integration", &hf.enabled);
     HelpTooltip("Activates Heavenfall runtime settings (including Single-Screen mode) and load_order.txt management.");

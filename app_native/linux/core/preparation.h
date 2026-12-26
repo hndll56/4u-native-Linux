@@ -19,6 +19,7 @@ struct PrepareRequest {
     std::string python = "python3";
     std::string compiler;  // --cc; empty: build_game.py's choice
     bool fetch_compiler = false;
+    std::filesystem::path mods_user_dir;  // --mods <dir> (parent of load/mods); empty: --no-mods
     std::filesystem::path log_file;  // empty: none
 };
 
