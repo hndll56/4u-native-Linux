@@ -15,7 +15,13 @@ add_subdirectory(${MH4N_DIR}/native mh4n)
 # MH4U for PC (Windows x64): MH4U.exe, the same app with its own main and the PC's parts (pc/pc.cmake). Everything below
 # is the Android app's alone.
 if(NOT ANDROID)
-  include(${CMAKE_CURRENT_SOURCE_DIR}/pc/pc.cmake)
+  if(WIN32)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/pc/pc.cmake)
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    include(${CMAKE_CURRENT_SOURCE_DIR}/linux/linux.cmake)
+  else()
+    message(FATAL_ERROR "no app for ${CMAKE_SYSTEM_NAME}: Android, Windows and Linux only")
+  endif()
   return()
 endif()
 

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=MH4U Linux Port (Guild Edition)
+Comment=Unofficial native Linux port of Monster Hunter 4 Ultimate by Khorne
+Exec=mh4u-linux
+Icon=org.mh4u.linux.unofficial
+Terminal=false
+Categories=Game;ActionGame;Emulator;
+Keywords=Monster Hunter;MH4U;3DS;Game;
+StartupNotify=true
+StartupWMClass=org.mh4u.linux.unofficial

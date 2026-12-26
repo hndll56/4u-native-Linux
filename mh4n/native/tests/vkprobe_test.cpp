@@ -750,8 +750,8 @@ std::string G(float v) {
 std::vector<std::pair<std::string, std::string>> ExpectedFields(const rhi::Capabilities& caps) {
     const auto& [d24s8, interlock, index_uint8, custom_border_color, triangle_fans, logic_op, dynamic_rendering,
                  pipeline_library, eds3_blend, bc7, timeline, present_wait, direct_upload, geometry_shader,
-                 stride_alignment, apple, primitive_restart_always_on, portability_subset, driver_id, driver_name,
-                 device_name, api_version, timestamp_period, max_texel_buffer_elements,
+                 clip_distance, stride_alignment, apple, primitive_restart_always_on, portability_subset, driver_id, driver_name,
+                 device_name, api_version, driver_version, driver_info, timestamp_period, max_texel_buffer_elements,
                  uniform_buffer_offset_alignment, storage_buffer_offset_alignment, max_uniform_buffer_range,
                  max_storage_buffer_range, vendor_id, device_index, masked] = caps;
     const std::string masked_text = masked.ToString();
@@ -770,6 +770,7 @@ std::vector<std::pair<std::string, std::string>> ExpectedFields(const rhi::Capab
         {"present_wait", B(present_wait)},
         {"direct_upload", B(direct_upload)},
         {"geometry_shader", B(geometry_shader)},
+        {"clip_distance", B(clip_distance)},
         {"stride_alignment", std::to_string(stride_alignment)},
         {"apple", B(apple)},
         {"primitive_restart_always_on", B(primitive_restart_always_on)},
@@ -778,6 +779,8 @@ std::vector<std::pair<std::string, std::string>> ExpectedFields(const rhi::Capab
         {"driver_name", driver_name},
         {"device_name", device_name},
         {"api_version", std::to_string(api_version)},
+        {"driver_version", std::to_string(driver_version)},
+        {"driver_info", driver_info},
         {"timestamp_period", G(timestamp_period)},
         {"max_texel_buffer_elements", std::to_string(max_texel_buffer_elements)},
         {"uniform_buffer_offset_alignment", std::to_string(uniform_buffer_offset_alignment)},
@@ -889,7 +892,7 @@ TEST_CASE("--rhi: the report prints every Capabilities field, each equal to Caps
     }
     // every field of Capabilities, checked against the structure itself (not against RhiFields)
     const auto expected = ExpectedFields(caps);
-    REQUIRE(expected.size() == rhi::kCapCount + 17);
+    REQUIRE(expected.size() == rhi::kCapCount + 20);
     for (const auto& [name, value] : expected) {
         const auto it = lines.find(name);
         REQUIRE_MESSAGE(it != lines.end(), "no line for " << name);

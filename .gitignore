@@ -22,7 +22,9 @@ keystore.properties
 
 # built
 build/
+build-app/
 mh4n/build/
+*.zip
 android/.gradle/
 android/build/
 android/app/build/

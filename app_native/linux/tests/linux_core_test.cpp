@@ -1,0 +1,343 @@
+// Unit tests for app_native/linux/core, graphics_config, graphics_pipeline, and linux_layout.
+#include <SDL3/SDL.h>
+#include <unistd.h>
+
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <string>
+#include <vector>
+
+#include "core/game_source.h"
+#include "core/graphics_config.h"
+#include "core/heavenfall.h"
+#include "core/kv_file.h"
+#include "core/launch.h"
+#include "core/preparation.h"
+#include "core/profiles.h"
+#include "core/settings.h"
+#include "graphics_pipeline.h"
+#include "linux_events.h"
+#include "linux_layout.h"
+#include "linux_paths.h"
+
+namespace {
+
+namespace fs = std::filesystem;
+int g_failed = 0;
+
+void Check(bool ok, const std::string& what) {
+    if (!ok) {
+        std::cerr << "FAIL: " << what << "\n";
+        ++g_failed;
+    }
+}
+
+void Write(const fs::path& file, const std::string& bytes) {
+    fs::create_directories(file.parent_path());
+    std::ofstream out(file, std::ios::binary);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+}
+
+std::string FakeElf() {
+    std::string b(64, '\0');
+    b[0] = 0x7f, b[1] = 'E', b[2] = 'L', b[3] = 'F';
+    b[4] = 2, b[5] = 1, b[16] = 3, b[18] = 62;
+    return b;
+}
+
+void TestGraphicsConfig() {
+    Check(std::fabs(linux_port::NormalizeRenderScale(0.05) - 0.2) < 1e-6, "render scale clamps low to 0.2x");
+    Check(std::fabs(linux_port::NormalizeRenderScale(9.9) - 4.0) < 1e-6, "render scale clamps high to 4.0x");
+    Check(std::fabs(linux_port::NormalizeRenderScale(1.24) - 1.2) < 1e-6, "render scale snaps to 0.1x");
+    Check(std::fabs(linux_port::NormalizeRenderScale(1.26) - 1.3) < 1e-6, "render scale rounds up at 0.05");
+    Check(std::fabs(linux_port::NormalizeRenderScale(std::numeric_limits<double>::quiet_NaN()) - 1.0) < 1e-6,
+          "render scale handles NaN");
+
+    const auto r02 = linux_port::ComputeInternalResolution(400, 240, 0.2);
+    Check(r02.width == 80 && r02.height == 48, "0.2x of 400x240 is 80x48");
+    const auto r05 = linux_port::ComputeInternalResolution(400, 240, 0.5);
+    Check(r05.width == 200 && r05.height == 120, "0.5x of 400x240 is 200x120");
+    const auto r10 = linux_port::ComputeInternalResolution(400, 240, 1.0);
+    Check(r10.width == 400 && r10.height == 240, "1.0x of 400x240 is 400x240");
+    const auto r15 = linux_port::ComputeInternalResolution(400, 240, 1.5);
+    Check(r15.width == 600 && r15.height == 360, "1.5x of 400x240 is 600x360");
+    const auto r20 = linux_port::ComputeInternalResolution(400, 240, 2.0);
+    Check(r20.width == 800 && r20.height == 480, "2.0x of 400x240 is 800x480");
+    const auto r30 = linux_port::ComputeInternalResolution(400, 240, 3.0);
+    Check(r30.width == 1200 && r30.height == 720, "3.0x of 400x240 is 1200x720");
+    const auto r40 = linux_port::ComputeInternalResolution(400, 240, 4.0);
+    Check(r40.width == 1600 && r40.height == 960, "4.0x of 400x240 is 1600x960");
+
+    const auto rclamp = linux_port::ComputeInternalResolution(400, 240, 4.0, 512);
+    Check(rclamp.clamped && rclamp.width <= 512 && rclamp.height <= 512, "max texture dim clamping");
+
+    Check(linux_port::NativeSupersampleFactor(0.2) == 1, "SS factor for 0.2x is 1");
+    Check(linux_port::NativeSupersampleFactor(1.0) == 1, "SS factor for 1.0x is 1");
+    Check(linux_port::NativeSupersampleFactor(1.5) == 2, "SS factor for 1.5x is 2");
+    Check(linux_port::NativeSupersampleFactor(3.1) == 4, "SS factor for 3.1x is 4");
+
+    Check(linux_port::EvaluateScaleImpact(1.0).high_gpu_load == false, "1.0x has no high load warning");
+    Check(linux_port::EvaluateScaleImpact(2.0).high_gpu_load == true, "2.0x warns high GPU load");
+    Check(linux_port::EvaluateScaleImpact(3.5).high_memory == true, "3.5x warns high memory");
+
+    Check(linux_port::FrameLimitIntervalNs(0) == 0, "unlimited frame limiter");
+    Check(linux_port::FrameLimitIntervalNs(60) > 16000000ULL && linux_port::FrameLimitIntervalNs(60) < 17000000ULL,
+          "60 fps frame limiter interval");
+}
+
+void TestGraphicsPipeline() {
+    // Build a 16x16 hard black/white vertical edge test image.
+    constexpr int W = 16, H = 16;
+    std::vector<uint8_t> img(W * H * 4, 255);
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            const uint8_t v = (x < y) ? 20 : 230;
+            const size_t i = (static_cast<size_t>(y) * W + x) * 4;
+            img[i + 0] = img[i + 1] = img[i + 2] = v;
+            img[i + 3] = 255;
+        }
+    }
+
+    // FXAA must modify diagonal edge pixels while leaving flat corners untouched.
+    std::vector<uint8_t> fxaa = img;
+    std::vector<uint8_t> scratch;
+    linux_port::ApplyFxaaRgba(fxaa, W, H, 1, scratch);
+    int changed = 0;
+    for (size_t i = 0; i < img.size(); i += 4) {
+        if (fxaa[i] != img[i]) ++changed;
+    }
+    Check(changed > 0, "FXAA actually smooths high-contrast diagonal edge pixels");
+    Check(fxaa[0] == img[0], "FXAA preserves flat regions");
+
+    // Color grading LUT must brighten when brightness > 0.
+    std::vector<uint8_t> graded = img;
+    linux_port::ApplyColorGradeRgba(graded, 0.2f, 1.0f, 1.0f);
+    Check(graded[0] > img[0], "color grade brightness increases pixel value");
+
+    // Resampling filters produce exact target dimensions and valid output.
+    for (const char* filter : {"nearest", "linear", "sharp-bilinear", "lanczos"}) {
+        std::vector<uint8_t> dst(32 * 24 * 4, 0);
+        linux_port::ResampleRgba(img.data(), W, H, dst.data(), 32, 24, filter);
+        Check(dst[3] == 255 && dst[32 * 24 * 4 - 1] == 255, std::string("resample alpha valid: ") + filter);
+    }
+}
+
+void TestLayouts() {
+    const auto orig = linux_port::Fit(1280, 720, 400, linux_port::ScreenMode::Stacked, "original");
+    Check(orig.viewport.x > 0.0f && orig.top.w > 0.0f && orig.bottom.y > orig.top.y, "original aspect letterbox/pillarbox");
+
+    const auto stretch = linux_port::Fit(1280, 720, 400, linux_port::ScreenMode::Stacked, "stretch");
+    Check(std::fabs(stretch.viewport.w - 1280.0f) < 1.0f && std::fabs(stretch.viewport.h - 720.0f) < 1.0f,
+          "stretch fills entire output");
+
+    const auto ar169 = linux_port::Fit(1280, 1024, 400, linux_port::ScreenMode::Side, "16:9");
+    Check(std::fabs(ar169.viewport.w / ar169.viewport.h - 16.0f / 9.0f) < 0.02f, "16:9 viewport aspect exact");
+
+    const auto ar43 = linux_port::Fit(1920, 1080, 400, linux_port::ScreenMode::Side, "4:3");
+    Check(std::fabs(ar43.viewport.w / ar43.viewport.h - 4.0f / 3.0f) < 0.02f, "4:3 viewport aspect exact");
+
+    const auto custom = linux_port::Fit(1000, 1000, 400, linux_port::ScreenMode::Stacked, "custom", 2, 1);
+    Check(std::fabs(custom.viewport.w / custom.viewport.h - 2.0f) < 0.02f, "custom 2:1 aspect exact");
+
+    const auto touch = linux_port::TouchAt(orig, orig.bottom.x + orig.bottom.w * 0.5f,
+                                           orig.bottom.y + orig.bottom.h * 0.5f, false);
+    Check(touch.has_value() && touch->x >= 158 && touch->x <= 162 && touch->y >= 118 && touch->y <= 122,
+          "touch coordinate maps center of bottom screen");
+}
+
+void TestSettingsAndLaunch(const fs::path& tmp) {
+    // Legacy v1 migration: scale=2 migrates to render_scale=2.0
+    std::vector<std::string> warnings;
+    const auto migrated = linux_port::ParseSettings({{"scale", "2"}, {"vsync", "false"}, {"unknown_k", "v"}}, &warnings);
+    Check(std::fabs(migrated.render_scale - 2.0) < 1e-6, "legacy scale migrates to render_scale");
+    Check(!migrated.vsync, "legacy vsync preserved");
+    Check(migrated.other.count("unknown_k") == 1, "unknown keys preserved");
+
+    // Round-trip v2 settings
+    linux_port::Settings s;
+    s.render_scale = 2.5;
+    s.shadows = false;
+    s.aa_mode = "fxaa";
+    s.aa_quality = 2;
+    s.scaling_filter = "lanczos";
+    s.aspect_ratio = "16:9";
+    s.display_mode = "borderless";
+    s.frame_limit = 60;
+    s.post_processing = true;
+    s.brightness = 0.1f;
+    s.contrast = 1.2f;
+    s.gamma = 1.1f;
+    const fs::path ini = tmp / "settings.ini";
+    std::string err;
+    Check(linux_port::SaveSettings(ini, s, &err), "save settings");
+    linux_port::Settings loaded;
+    warnings.clear();
+    Check(linux_port::LoadSettings(ini, &loaded, &warnings), "load settings");
+    Check(std::fabs(loaded.render_scale - 2.5) < 1e-6, "round-trip render_scale");
+    Check(!loaded.shadows, "round-trip shadows");
+    Check(loaded.aa_mode == "fxaa" && loaded.aa_quality == 2, "round-trip fxaa");
+    Check(loaded.scaling_filter == "lanczos", "round-trip scaling_filter");
+    Check(loaded.aspect_ratio == "16:9", "round-trip aspect_ratio");
+    Check(loaded.display_mode == "borderless", "round-trip display_mode");
+    Check(loaded.frame_limit == 60, "round-trip frame_limit");
+    Check(loaded.post_processing && std::fabs(loaded.brightness - 0.1f) < 0.01f, "round-trip post_processing");
+
+    // Presets
+    linux_port::ApplyGraphicsPreset(&loaded, "performance");
+    Check(!loaded.shadows && loaded.render_scale < 1.0, "performance preset lowers scale and disables shadows");
+    linux_port::ApplyGraphicsPreset(&loaded, "ultra");
+    Check(loaded.shadows && loaded.aa_mode == "fxaa" && loaded.scaling_filter == "lanczos", "ultra preset enables FXAA/Lanczos");
+
+    // LaunchArgs forwards real renderer flags
+    const fs::path game = tmp / "game";
+    Write(game / "exheader.bin", "exh");
+    Write(game / "code.bin", "code");
+    const fs::path lib = tmp / "libcode.so";
+    Write(lib, FakeElf());
+    linux_port::Profile p;
+    p.game_dir = game;
+    p.code_lib = lib;
+    s.shadows = false;
+    s.mipmaps = false;
+    s.render_scale = 2.5;
+    const auto args = linux_port::LaunchArgs(p, s, tmp / "user", true, &err);
+    auto has_pair = [&](const std::string& flag, const std::string& val) {
+        for (size_t i = 0; i + 1 < args.size(); ++i) {
+            if (args[i] == flag && args[i + 1] == val) return true;
+        }
+        return false;
+    };
+    Check(has_pair("--scale", "3"), "LaunchArgs passes ceil(2.5)=3 as native SS");
+    Check(has_pair("--shadows", "off"), "LaunchArgs passes --shadows off");
+    Check(has_pair("--mipmaps", "off"), "LaunchArgs passes --mipmaps off");
+    Check(has_pair("--target-textures", "on"), "LaunchArgs passes --target-textures on");
+}
+
+void TestProfiles(const fs::path& tmp) {
+    const fs::path profiles_dir = tmp / "profiles";
+    const fs::path game = tmp / "g2";
+    Write(game / "exheader.bin", "exh");
+    Write(game / "code.bin", "code");
+    const fs::path lib = tmp / "lib2.so";
+    Write(lib, FakeElf());
+
+    std::string id, err;
+    Check(linux_port::AddExistingProfile(profiles_dir, "MH4U USA", game, lib, &id, &err), "AddExistingProfile");
+    auto list = linux_port::ListProfiles(profiles_dir);
+    Check(list.size() == 1 && list[0].name == "MH4U USA" && list[0].problem.empty(), "ListProfiles valid");
+
+    list[0].region = "USA";
+    list[0].favorite = true;
+    list[0].description = "Guild Hall hunt";
+    Check(linux_port::WriteProfile(profiles_dir / id, list[0], &err), "WriteProfile metadata");
+    Check(linux_port::RecordProfileSession(profiles_dir, id, 3725, &err), "RecordProfileSession");
+    list = linux_port::ListProfiles(profiles_dir);
+    Check(list[0].region == "USA" && list[0].favorite && list[0].playtime_seconds == 3725, "metadata persisted");
+    Check(!list[0].last_played.empty(), "last_played recorded");
+    Check(linux_port::FormatPlaytime(3725) == "1h 2m", "FormatPlaytime");
+
+    Check(linux_port::RemoveProfile(profiles_dir, id, &err), "RemoveProfile");
+    Check(linux_port::ListProfiles(profiles_dir).empty(), "profile removed");
+}
+
+void TestHeavenfall(const fs::path& tmp) {
+    // 1. HFPS binary header parser (format 5 delta patch)
+    std::vector<uint8_t> hdr(0x1A0, 0);
+    std::memcpy(hdr.data(), "HFPS", 4);
+    hdr[4] = 5;  // format version 5
+    std::memcpy(hdr.data() + 0x40, "HeavenfallBeta", 14);
+    std::memcpy(hdr.data() + 0x50, "0.5.0", 5);
+    std::memcpy(hdr.data() + 0x160, "HeavenfallBeta-android-USA.hfpatch", 34);
+    const auto parsed = linux_port::ParseHfPatchHeader(hdr.data(), hdr.size(),
+                                                       "HeavenfallBeta-android-USA-HUD80.hfpatch");
+    Check(parsed.valid && parsed.format_version == 5, "HFPS v5 header valid");
+    Check(parsed.mod_name == "HeavenfallBeta" && parsed.mod_version == "0.5.0", "HFPS name/version parsed");
+    Check(parsed.region == "USA" && parsed.variant == "HUD80", "HFPS region/variant parsed");
+    Check(parsed.base_name == "HeavenfallBeta-android-USA.hfpatch", "HFPS v5 base_name parsed");
+
+    const uint8_t bad_magic[0x80] = {};
+    Check(!linux_port::ParseHfPatchHeader(bad_magic, sizeof bad_magic).valid, "rejects invalid HFPS magic");
+
+    // 2. Heavenfall config round-trip & CLI arg generation
+    linux_port::HeavenfallConfig hf;
+    hf.enabled = true;
+    hf.single_screen = true;
+    hf.hud_scale = "80";
+    hf.damage_numbers = true;
+    hf.cheats_enabled = true;
+    hf.cheat_no_bloom_dof = true;
+    hf.cheat_fov = 65;
+    const fs::path hf_ini = tmp / "heavenfall.ini";
+    std::string err;
+    Check(linux_port::SaveHeavenfallConfig(hf_ini, hf, &err), "save heavenfall.ini");
+    linux_port::HeavenfallConfig hf2;
+    Check(linux_port::LoadHeavenfallConfig(hf_ini, &hf2, nullptr), "load heavenfall.ini");
+    Check(hf2.enabled && hf2.single_screen && hf2.hud_scale == "80", "heavenfall core settings round-trip");
+    Check(hf2.cheats_enabled && hf2.cheat_no_bloom_dof && hf2.cheat_fov == 65, "heavenfall cheat settings round-trip");
+
+    const auto cli = linux_port::BuildHeavenfallCliArgs(hf2, tmp / "mh4u.3ds", tmp / "out_mod");
+    auto has = [&](const std::string& tok) {
+        return std::find(cli.begin(), cli.end(), tok) != cli.end();
+    };
+    Check(has("--port") && has("--single-screen") && has("--hud-scale") && has("80"), "CLI args include single-screen & HUD");
+    Check(has("--damage-numbers") && has("--cheats-enabled") && has("--cheat-no-bloom-dof"), "CLI args include features");
+
+    // 3. Safe load_order.txt backup / enable / disable / restore
+    const fs::path user = tmp / "hf_user";
+    const fs::path order = user / "load" / "mods" / "load_order.txt";
+    Write(order, "OtherMod\n");
+    Check(linux_port::SetHeavenfallInLoadOrder(user, true, &err), "enable Heavenfall in load_order.txt");
+    auto st = linux_port::DetectHeavenfall(hf2, user);
+    Check(st.mod_enabled_in_order && st.has_backup, "Heavenfall enabled and backup created");
+    Check(linux_port::SetHeavenfallInLoadOrder(user, false, &err), "disable Heavenfall in load_order.txt");
+    st = linux_port::DetectHeavenfall(hf2, user);
+    Check(!st.mod_enabled_in_order, "Heavenfall disabled in load_order.txt");
+    Check(linux_port::RestoreLoadOrderBackup(user, &err), "restore load_order.txt backup");
+
+    // 4. Single-screen layout math across aspect ratios
+    const auto ss_orig = linux_port::Fit(1280, 720, 400, linux_port::ScreenMode::Single, "original");
+    Check(ss_orig.top.w > 0 && ss_orig.bottom.w == 0 && ss_orig.bottom.h == 0, "Single mode hides bottom screen");
+    Check(std::fabs(ss_orig.top.w / ss_orig.top.h - 400.0f / 240.0f) < 0.02f, "Single mode preserves 5:3 original aspect");
+    const auto ss_169 = linux_port::Fit(1280, 1024, 400, linux_port::ScreenMode::Single, "16:9");
+    Check(std::fabs(ss_169.top.w / ss_169.top.h - 16.0f / 9.0f) < 0.02f, "Single mode supports 16:9");
+}
+
+void TestXdgPaths() {
+    setenv("XDG_CONFIG_HOME", "/tmp/mh4u-xdg-cfg", 1);
+    setenv("XDG_DATA_HOME", "/tmp/mh4u-xdg-data", 1);
+    setenv("XDG_STATE_HOME", "/tmp/mh4u-xdg-state", 1);
+    setenv("XDG_CACHE_HOME", "/tmp/mh4u-xdg-cache", 1);
+    Check(linux_port::ConfigDir() == fs::path("/tmp/mh4u-xdg-cfg") / linux_port::kDirName, "XDG_CONFIG_HOME");
+    Check(linux_port::DataDir() == fs::path("/tmp/mh4u-xdg-data") / linux_port::kDirName, "XDG_DATA_HOME");
+    Check(linux_port::StateDir() == fs::path("/tmp/mh4u-xdg-state") / linux_port::kDirName, "XDG_STATE_HOME");
+    Check(linux_port::CacheDir() == fs::path("/tmp/mh4u-xdg-cache") / linux_port::kDirName, "XDG_CACHE_HOME");
+}
+
+}  // namespace
+
+int main() {
+    const fs::path tmp = fs::temp_directory_path() / ("mh4u-linux-core-test-" + std::to_string(getpid()));
+    fs::remove_all(tmp);
+    fs::create_directories(tmp);
+
+    TestGraphicsConfig();
+    TestGraphicsPipeline();
+    TestLayouts();
+    TestSettingsAndLaunch(tmp);
+    TestProfiles(tmp);
+    TestHeavenfall(tmp);
+    TestXdgPaths();
+
+    fs::remove_all(tmp);
+    if (g_failed != 0) {
+        std::cerr << g_failed << " test(s) failed\n";
+        return 1;
+    }
+    std::cout << "All mh4u-linux-core-test checks passed.\n";
+    return 0;
+}

@@ -41,6 +41,11 @@ in too): the game's geometry shader programs in it (system/ltshader/LtShaderPack
 library has none and the runtime interprets them, as before. The generated C, like the recompiled code, stays in the
 build directory.
 
+--linux builds the library for the native runtime on desktop Linux (x86-64, glibc) instead (it implies --native), in
+<out>/recomp/linux/: mh4u_code_native.so (_native_det with --deterministic), with its id beside it
+(mh4u_code_native.id). Its id is its own (LINUX_TARGET hashed in); --print-id --linux prints it. It is neither the
+Android library (another libc and CPU) nor the Windows one.
+
 On Windows it needs llvm-mingw's clang; --fetch-compiler downloads it (from the
 llvm-mingw project on GitHub) into the output directory. On Linux and macOS it uses clang
 when it's installed; otherwise --fetch-compiler downloads Zig's C compiler (the `ziglang`
@@ -55,6 +60,7 @@ import glob
 import hashlib
 import json
 import os
+import platform
 import shutil
 import struct
 import sys
@@ -89,7 +95,8 @@ ID_FILES = ["tools/recompile.py", "tools/build_function_table.py", "tools/recomp
             "config/extra_entries.txt", "config/hooks.txt", "config/tunables.txt"]
 
 
-def code_library_id(native: bool = True, deterministic: bool = False, root: str = ROOT, pc: bool = False) -> str:
+def code_library_id(native: bool = True, deterministic: bool = False, root: str = ROOT, pc: bool = False,
+                    linux: bool = False) -> str:
     """16 hex digits: the hash of ID_FILES (their bytes, without carriage returns, so a checkout's line endings don't
     matter) and of the build mode. The same tools give the same id on every machine. `pc`: the id of the PC app's
     library (--pc), which hashes PC_TARGET too; the Android app's (pc False) is hashed exactly as before there was one."""
@@ -101,6 +108,8 @@ def code_library_id(native: bool = True, deterministic: bool = False, root: str 
     h.update(" ".join(rbuild.native_defines(native, deterministic) or ["RC_PAGED"]).encode())
     if pc:
         h.update(b"\0" + PC_TARGET.encode())
+    if linux:
+        h.update(b"\0" + LINUX_TARGET.encode())
     return h.hexdigest()[:16]
 
 
@@ -113,6 +122,28 @@ PC_LIBRARY = "mh4u_code_native"
 def pc_library_name(deterministic: bool = False) -> str:
     """The PC app's library: mh4u_code_native.dll (mh4u_code_native_det.dll with --deterministic)."""
     return PC_LIBRARY + ("_det" if deterministic else "") + ".dll"
+
+
+# The desktop Linux library (--linux): its target, hashed into its id, and its name.
+LINUX_TARGET = "linux-x86_64"
+
+
+def linux_library_name(deterministic: bool = False) -> str:
+    """mh4u_code_native.so (mh4u_code_native_det.so with --deterministic)."""
+    return PC_LIBRARY + ("_det" if deterministic else "") + ".so"
+
+
+def linux_library_problems(path: str) -> list[str]:
+    """What shows that `path` is not a desktop Linux x86-64 shared library (an empty list when nothing does)."""
+    with open(path, "rb") as f:
+        head = f.read(20)
+    if len(head) < 20 or head[:4] != b"\x7fELF" or head[4] != 2 or head[5] != 1:
+        return ["not a 64-bit little-endian ELF file"]
+    kind, machine = struct.unpack_from("<HH", head, 16)
+    problems = [] if kind == 3 else [f"ELF type {kind}, not a shared object (3)"]
+    if machine != 62:
+        problems.append(f"built for machine {machine}, not x86-64 (62)")
+    return problems
 
 
 def id_path(library: str) -> str:
@@ -384,17 +415,27 @@ def compile_library(args, out: str, program_id: int, modes: list[str]) -> tuple[
         cc = find_compiler(args.cc, toolchain_dir, args.fetch_compiler)
     if args.pc:
         name = pc_library_name(args.deterministic)
+    elif args.linux:
+        name = linux_library_name(args.deterministic)
     else:
         name = (android_library_name if args.android else library_name)(program_id, args.native, args.deterministic)
-    print(f"compiling with {cc} -{args.opt}{' for Android' if args.android else ' for the PC app' if args.pc else ''} "
-          f"({args.jobs} jobs; -O1 takes a while)")
-    lib = rbuild.build(out, args.jobs, args.opt, modes or ["RC_PAGED"],
-                       os.path.join("android", name) if args.android else os.path.join("pc", name) if args.pc else name,
-                       [rbuild.DLL_GLUE], cc=cc, extra_flags=["-fvisibility=hidden"], android=args.android)
+    what = (" for Android" if args.android else " for the PC app" if args.pc else
+            " for desktop Linux" if args.linux else "")
+    print(f"compiling with {cc} -{args.opt}{what} ({args.jobs} jobs; -O1 takes a while)")
+    folder = "android" if args.android else "pc" if args.pc else "linux" if args.linux else ""
+    flags = ["-fvisibility=hidden"]
+    if args.linux and rbuild.is_zig(cc):   # (Zig without a target compiles for this machine's own CPU)
+        flags += ["-target", "x86_64-linux-gnu"]
+    lib = rbuild.build(out, args.jobs, args.opt, modes or ["RC_PAGED"], os.path.join(folder, name),
+                       [rbuild.DLL_GLUE], cc=cc, extra_flags=flags, android=args.android)
+    if args.linux:
+        problems = linux_library_problems(lib)
+        if problems:
+            raise SystemExit(f"{lib} wouldn't load on Linux: " + "; ".join(problems))
     print(f"code library: {lib}")
-    if (args.android or args.pc) and args.native:  # (the native app checks it: GameFolderActivity, MH4U.exe)
+    if (args.android or args.pc or args.linux) and args.native:  # (the native app checks it)
         with open(id_path(lib), "w", encoding="ascii") as f:
-            f.write(code_library_id(True, args.deterministic, pc=args.pc) + "\n")
+            f.write(code_library_id(True, args.deterministic, pc=args.pc, linux=args.linux) + "\n")
         print(f"its id, for the app: {id_path(lib)}")
     return lib, name
 
@@ -425,6 +466,9 @@ def main(argv=None) -> int:
     ap.add_argument("--android", action="store_true",
                     help="build the library for the port's Android app (arm64) instead of this PC; with "
                          "--native, for the native app (libmh4u_code_native.so)")
+    ap.add_argument("--linux", action="store_true",
+                    help="the code library for the native runtime on desktop Linux x86-64 (implies --native): "
+                         "mh4u_code_native.so and its .id, in <out>/recomp/linux/")
     ap.add_argument("--pc", action="store_true",
                     help="build the library for the port's PC app (MH4U.exe, Windows x64; implies --native): "
                          "mh4u_code_native.dll and its .id, in <out>/recomp/pc/; with --print-id, print the PC app's id")
@@ -456,11 +500,20 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     if args.pc and args.android:
         ap.error("--pc and --android are two different apps' libraries: one at a time")
+    if args.linux and (args.pc or args.android):
+        ap.error("--linux, --pc and --android are different apps' libraries: one at a time")
     if args.print_id:
-        print(code_library_id(True, args.deterministic, pc=args.pc))
+        print(code_library_id(True, args.deterministic, pc=args.pc, linux=args.linux))
         return 0
     if not args.dump:
         ap.error("--dump is required")
+    if args.linux:
+        args.native = True
+        if args.install:
+            raise SystemExit(f"with --linux, --install has no folder to go to: copy {linux_library_name(args.deterministic)} "
+                             "and its .id into your game folder")
+        if not args.cc and not (sys.platform.startswith("linux") and platform.machine() in ("x86_64", "AMD64")):
+            raise SystemExit("--linux builds a Linux x86-64 library: run it there (or give --cc a cross compiler)")
     if args.pc:
         args.native = True   # (the PC app runs the native runtime only)
         if args.install:
@@ -627,7 +680,7 @@ def main(argv=None) -> int:
     ext = game_version.extension_crc(code, header.text.address, mod_code.extension if mod_code else None)
     with open(os.path.join(out, "src", game_version.SOURCE_NAME), "w", encoding="ascii", newline=chr(10)) as f:
         f.write(game_version.version_source((version or {}).get("key", "unknown"),
-                                            code_library_id(args.native, args.deterministic, pc=args.pc), table, ext))
+                                            code_library_id(args.native, args.deterministic, pc=args.pc, linux=args.linux), table, ext))
     if table:
         print(f"game version {version.get('key')}: {len(table)} of the port's addresses moved to it")
 
@@ -656,6 +709,8 @@ def main(argv=None) -> int:
     if args.android and not args.install:
         print(f"next: copy it to your device, into the native app's folder as {name}" if args.native else
               f"next: copy it to your device, into Azahar's user folder as recomp/{name}")
+    if args.linux:
+        print(f"next: copy {name} and {os.path.basename(id_path(name))} into your game folder")
     if args.pc:
         print(f"next: copy {name} and {os.path.basename(id_path(name))} into your game folder, beside the game and its "
               "update (MH4U.exe looks for them there)")

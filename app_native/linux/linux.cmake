@@ -1,0 +1,41 @@
+# Desktop Linux (unofficial, modified version).
+#   cmake -S app_native -B <build> -G Ninja -DMH4N_DIR=<repo>/mh4n -DCMAKE_PREFIX_PATH=<SDL3 >= 3.4.18>
+#   cmake --build <build> --target mh4u-linux mh4u-linux-test mh4u-linux-core-test
+#   cmake --install <build> --prefix /usr/local
+get_filename_component(mh4u_tools ${MH4N_DIR}/tools ABSOLUTE)
+
+add_library(mh4u_linux_session STATIC ${CMAKE_CURRENT_LIST_DIR}/linux_session.cpp
+            ${CMAKE_CURRENT_LIST_DIR}/core/kv_file.cpp ${CMAKE_CURRENT_LIST_DIR}/core/settings.cpp
+            ${CMAKE_CURRENT_LIST_DIR}/core/profiles.cpp ${CMAKE_CURRENT_LIST_DIR}/core/game_source.cpp
+            ${CMAKE_CURRENT_LIST_DIR}/core/preparation.cpp ${CMAKE_CURRENT_LIST_DIR}/core/launch.cpp
+            ${CMAKE_CURRENT_LIST_DIR}/core/heavenfall.cpp
+            ${CMAKE_CURRENT_LIST_DIR}/graphics_pipeline.cpp)
+target_compile_features(mh4u_linux_session PUBLIC cxx_std_20)
+target_compile_options(mh4u_linux_session PRIVATE -Wall -Wextra)
+target_include_directories(mh4u_linux_session PUBLIC ${CMAKE_CURRENT_LIST_DIR} ${MH4N_DIR}/native/src)
+target_link_libraries(mh4u_linux_session PUBLIC mh4n::all mh4n::app SDL3::SDL3)
+# (whole: the session registers its boot step from a static initialiser)
+set(session $<LINK_LIBRARY:WHOLE_ARCHIVE,mh4u_linux_session>)
+
+add_executable(mh4u-linux ${CMAKE_CURRENT_LIST_DIR}/linux_main.cpp
+               ${CMAKE_CURRENT_LIST_DIR}/linux_ui.cpp
+               ${CMAKE_CURRENT_LIST_DIR}/mh4u_theme.cpp
+               ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui_backends/imgui_impl_sdlrenderer3.cpp)
+target_compile_options(mh4u-linux PRIVATE -Wall -Wextra)
+target_include_directories(mh4u-linux PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui_backends)
+target_compile_definitions(mh4u-linux PRIVATE MH4U_LINUX_TOOLS_DIR="${mh4u_tools}")
+target_link_libraries(mh4u-linux PRIVATE ${session} mh4n_imgui)
+
+add_executable(mh4u-linux-test ${CMAKE_CURRENT_LIST_DIR}/tests/linux_session_test.cpp)
+target_link_libraries(mh4u-linux-test PRIVATE ${session})
+
+add_executable(mh4u-linux-core-test ${CMAKE_CURRENT_LIST_DIR}/tests/linux_core_test.cpp)
+target_link_libraries(mh4u-linux-core-test PRIVATE ${session})
+
+# Linux desktop install targets (XDG / freedesktop conventions)
+include(GNUInstallDirs)
+install(TARGETS mh4u-linux RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES ${CMAKE_CURRENT_LIST_DIR}/packaging/org.mh4u.linux.unofficial.desktop
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES ${CMAKE_CURRENT_LIST_DIR}/packaging/org.mh4u.linux.unofficial.svg
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
