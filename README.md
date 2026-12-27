@@ -12,7 +12,25 @@
 
 ---
 
-## Quick Start (Arch Linux)
+## Download (Prebuilt — No Compile Required)
+
+Grab the ready-to-run **x86-64 Linux** release from GitHub Releases (includes bundled `libSDL3.so.0` `3.4.22`, `mh4n/tools`, `mh4n/config`, desktop entry, and SVG icon):
+
+- **Latest Release (`v0.5.0`):** https://github.com/hndll56/4u-native-Linux/releases/tag/v0.5.0
+
+```bash
+tar -xzf mh4u-linux-v0.5.0-x86_64.tar.gz
+cd mh4u-linux-v0.5.0-x86_64
+sha256sum -c mh4u-linux-v0.5.0-x86_64.tar.gz.sha256  # optional checksum check
+./run.sh       # run portably
+./install.sh   # optional: install to ~/.local & application menu
+```
+
+Runtime requirements for the prebuilt package: x86-64 Linux, working Vulkan driver (Mesa/RADV/ANV/NVIDIA), plus `python3` and `clang` (or `gcc`) for compiling your game code library on first setup.
+
+---
+
+## Build from Source (Arch Linux)
 
 ```bash
 # 1. Install dependencies (SDL3 >= 3.4.18 required)
