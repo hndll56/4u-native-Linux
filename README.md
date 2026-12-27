@@ -175,4 +175,5 @@ python3 -m pytest mh4n/tools/tests
 
 - Original **MH4U for Android and PC** by **Khorne** — see [LICENSE](LICENSE), [ADDITIONAL-TERMS](ADDITIONAL-TERMS), and [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
 - **Heavenfall Beta** by popzol and BlitzWOLF (GPL-3.0).
+- Developed with assistance from **Claude Sonnet 5.6**, **Gemini Helium**, **Gemini Hydrogen**, and **ChatGPT 6 Luna**.
 - This repository is an unofficial modified Linux fork. Back up your saves before testing.
