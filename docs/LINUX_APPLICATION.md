@@ -1,5 +1,8 @@
 # Linux application (unofficial, modified version)
 
+> The launcher screens described here were replaced: see LINUX_LAUNCHER.md.
+
+
 `mh4u-linux` with no arguments opens the game list. Not yet tested with a real game.
 
 - **Games**: the saved profiles; select one and Launch. A profile with a missing file says why.

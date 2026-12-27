@@ -116,7 +116,7 @@ void Preparation::Run(const PrepareRequest& request) {
     if (!std::ofstream(staging / kMarker)) return fail("cannot write in " + staging.string());
 
     if (request.rebuild_only) {
-        Stage(1, "Checking update dump and target profile");
+        Stage(1, "Checking the update file and installation");
         if (request.update.empty() || !fs::is_regular_file(request.update, ec)) {
             return fail("select your Update v1.1 (.cia) dump first");
         }
@@ -126,10 +126,10 @@ void Preparation::Run(const PrepareRequest& request) {
         }
         if (cancel_) return fail("cancelled");
 
-        Stage(2, "Rebuilding mh4u_code_native.so (this takes a while)");
+        Stage(3, "Rebuilding native game code (this takes a while)");
         if (!Recompile(request, staging / "work", &error)) return fail(error);
 
-        Stage(3, "Installing rebuilt code library");
+        Stage(4, "Installing the rebuilt code");
         const fs::path built = staging / "work" / "recomp" / "linux";
         fs::create_directories(code_dir, ec);
         error = CheckCodeLibrary(built / (std::string(kLibrary) + ".so"));
@@ -159,10 +159,11 @@ void Preparation::Run(const PrepareRequest& request) {
         return;
     }
 
-    Stage(1, "Reading the game files");
+    Stage(1, "Validating the game files");
     const DumpFile game = Classify(request.game), update = Classify(request.update);
     error = PairProblem(game, update);
     if (!error.empty()) return fail(error);
+    Stage(2, "Extracting game data and applying the update");
     // (into the new staging folder only: PrepareGameFolder overwrites and removes files in its target)
     if (!mh4n::fs::dump::PrepareGameFolder(game.path.string(), update.path.string(), (staging / "game").string(),
                                            &error)) {
@@ -170,10 +171,10 @@ void Preparation::Run(const PrepareRequest& request) {
     }
     if (cancel_) return fail("cancelled");
 
-    Stage(2, "Recompiling the game's code (this takes a while)");
+    Stage(3, "Compiling native game code (this takes a while)");
     if (!Recompile(request, staging / "work", &error)) return fail(error);
 
-    Stage(3, "Saving the profile");
+    Stage(4, "Verifying and installing");
     const fs::path built = staging / "work" / "recomp" / "linux";
     fs::create_directory(staging / "code", ec);
     for (const char* ext : {".so", ".id"}) {
@@ -185,7 +186,8 @@ void Preparation::Run(const PrepareRequest& request) {
     profile.game_dir = "game";  // (relative: the data folder can move)
     profile.code_lib = fs::path("code") / (std::string(kLibrary) + ".so");
     profile.prepared = true;
-    error = CheckCodeLibrary(staging / profile.code_lib);
+    error = CheckGameDir(staging / profile.game_dir);
+    if (error.empty()) error = CheckCodeLibrary(staging / profile.code_lib);
     if (!error.empty() || !WriteProfile(staging, profile, &error)) return fail(error);
     if (cancel_) return fail("cancelled");
     fs::remove_all(staging / "work", ec);  // (our own build files: the generated source and objects)

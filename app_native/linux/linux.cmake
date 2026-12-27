@@ -9,6 +9,8 @@ add_library(mh4u_linux_session STATIC ${CMAKE_CURRENT_LIST_DIR}/linux_session.cp
             ${CMAKE_CURRENT_LIST_DIR}/core/profiles.cpp ${CMAKE_CURRENT_LIST_DIR}/core/game_source.cpp
             ${CMAKE_CURRENT_LIST_DIR}/core/preparation.cpp ${CMAKE_CURRENT_LIST_DIR}/core/launch.cpp
             ${CMAKE_CURRENT_LIST_DIR}/core/heavenfall.cpp
+            ${CMAKE_CURRENT_LIST_DIR}/core/heavenfall_repo.cpp
+            ${CMAKE_CURRENT_LIST_DIR}/core/installation.cpp
             ${CMAKE_CURRENT_LIST_DIR}/graphics_pipeline.cpp)
 target_compile_features(mh4u_linux_session PUBLIC cxx_std_20)
 target_compile_options(mh4u_linux_session PRIVATE -Wall -Wextra)
@@ -24,6 +26,7 @@ add_executable(mh4u-linux ${CMAKE_CURRENT_LIST_DIR}/linux_main.cpp
 target_compile_options(mh4u-linux PRIVATE -Wall -Wextra)
 target_include_directories(mh4u-linux PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui_backends)
 target_compile_definitions(mh4u-linux PRIVATE MH4U_LINUX_TOOLS_DIR="${mh4u_tools}")
+target_compile_definitions(mh4u-linux PRIVATE MH4U_LINUX_VERSION="1.3.0-linux")
 target_link_libraries(mh4u-linux PRIVATE ${session} mh4n_imgui)
 
 add_executable(mh4u-linux-test ${CMAKE_CURRENT_LIST_DIR}/tests/linux_session_test.cpp)
@@ -39,3 +42,6 @@ install(FILES ${CMAKE_CURRENT_LIST_DIR}/packaging/org.mh4u.linux.unofficial.desk
         DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES ${CMAKE_CURRENT_LIST_DIR}/packaging/org.mh4u.linux.unofficial.svg
         DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+
+add_executable(mh4u-heavenfall-repo-test ${CMAKE_CURRENT_LIST_DIR}/tests/heavenfall_repo_test.cpp)
+target_link_libraries(mh4u-heavenfall-repo-test PRIVATE ${session})

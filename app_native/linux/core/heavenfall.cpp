@@ -320,6 +320,10 @@ std::vector<std::string> BuildHeavenfallCliArgs(const HeavenfallConfig& c,
         "--out", out_mod_dir.string(),
         "--port",
     };
+    // --port refuses to run without --code: the 1.1 update whose executable the recompiled game runs.
+    if (!c.update_rom_path.empty()) {
+        a.insert(a.end(), {"--code", c.update_rom_path});
+    }
     if (!c.xx_rom_path.empty()) {
         a.insert(a.end(), {"--xx-rom", c.xx_rom_path});
     }

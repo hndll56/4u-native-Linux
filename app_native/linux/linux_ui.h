@@ -1,12 +1,7 @@
-// The application's screens (Dear ImGui, MH4U Guild Theme):
-//   - Main Dashboard
-//   - Game Library (search, filter, add, edit metadata, favorite, remove, validate)
-//   - Add / Prepare Game
-//   - Complete 10-Section Settings (General, Graphics, Advanced Graphics, Audio, Input,
-//     Controller, Performance, Linux Integration, Diagnostics, About) with Apply/Cancel staging
-//   - In-game Pause / Live Graphics Overlay
+// The launcher's screens (Dear ImGui): Dashboard (or the setup wizard), Settings, About, and the in-game menu.
 #pragma once
 #include <SDL3/SDL.h>
+#include <imgui.h>
 
 #include <array>
 #include <deque>
@@ -17,6 +12,7 @@
 
 #include "core/game_source.h"
 #include "core/heavenfall.h"
+#include "core/installation.h"
 #include "core/preparation.h"
 #include "core/profiles.h"
 #include "core/settings.h"
@@ -25,7 +21,7 @@
 namespace linux_port {
 
 struct AppPaths {
-    std::filesystem::path config_file, heavenfall_file, profiles, user, log_file, prepare_log, cache;
+    std::filesystem::path config_file, heavenfall_file, profiles, user, log_file, prepare_log, cache, art;
 };
 
 struct RuntimeStats {
@@ -50,31 +46,22 @@ struct Requests {
 
 class Ui {
 public:
-    enum class Page { Dashboard, Library, Add, Settings };
-    enum class SettingsTab {
-        General,
-        Graphics,
-        AdvancedGraphics,
-        Audio,
-        Input,
-        Controller,
-        Performance,
-        LinuxIntegration,
-        Mods,
-        Diagnostics,
-        About
-    };
+    enum class Page { Dashboard, Settings, About };
+    enum class SettingsTab { Graphics, Audio, Controls, Mods, System };
 
-    Ui(SDL_Window* window, Settings* settings, HeavenfallConfig* heavenfall,
+    Ui(SDL_Window* window, SDL_Renderer* renderer, Settings* settings, HeavenfallConfig* heavenfall,
        const AppPaths* paths, Preparation* preparation);
+    ~Ui();
+    Ui(const Ui&) = delete;
+    Ui& operator=(const Ui&) = delete;
 
-    void Refresh();  // reads the profiles again
-    const std::vector<Profile>& Profiles() const { return profiles_; }
+    void Refresh();  // checks the installation again
+    const Installation& Current() const { return install_; }
     void Show(Page page);
+    void ShowSetup();
     void ShowSettingsTab(SettingsTab tab);
     void SetCapabilities(const GpuCapabilities& cap) { caps_ = cap; }
     void Error(const std::string& text) { error_ = text; }
-    void Notify(const std::string& text) { notice_ = text; }
     // While a key is being bound, the next key press is the binding (Escape leaves it). True: the event was used.
     bool TakeKey(const SDL_Event& event);
 
@@ -82,29 +69,26 @@ public:
     void DrawGameMenu(Requests* out, const RuntimeStats& stats, const std::deque<std::string>& errors);
 
 private:
-    void DrawSidebar(Requests* out, const PrepareStatus& status);
-    void DrawDashboard(Requests* out, const RuntimeStats& stats);
-    void DrawLibrary(Requests* out);
-    void DrawAdd();
+    struct Art {
+        SDL_Texture* texture = nullptr;
+        ImVec2 size{};
+    };
+
+    void DrawSidebar(Requests* out);
+    void DrawDashboard(Requests* out, const PrepareStatus& status);
+    void DrawSetup(const PrepareStatus& status);
+    void DrawProgress(const PrepareStatus& status);
     void DrawSettings(Requests* out, const RuntimeStats& stats, const std::deque<std::string>& errors);
-    void DrawEditModal(Requests* out);
-    void DrawRemoveModal(Requests* out);
-
-    // Settings sub-pages
-    void DrawTabGeneral(Settings& s, bool& dirty);
+    void DrawAbout();
     void DrawTabGraphics(Settings& s, bool& dirty);
-    void DrawTabAdvancedGraphics(Settings& s, bool& dirty, const RuntimeStats& stats);
     void DrawTabAudio(Settings& s, bool& dirty);
-    void DrawTabInput(Settings& s, bool& dirty);
-    void DrawTabController(Settings& s, bool& dirty);
-    void DrawTabPerformance(Settings& s, bool& dirty);
-    void DrawTabLinux(Settings& s, bool& dirty);
+    void DrawTabControls(Settings& s, bool& dirty);
     void DrawTabMods();
-    void DrawTabDiagnostics(const Settings& s, const RuntimeStats& stats, const std::deque<std::string>& errors);
-    void DrawTabAbout();
+    void DrawTabSystem(Settings& s, bool& dirty, const RuntimeStats& stats, const std::deque<std::string>& errors);
 
-    void BeginEditProfile(const Profile& p);
-    void Browse(std::string* target, bool folder);
+    void CheckChosenFiles();
+    void StartPreparation();
+    void Browse(std::string* target);
     void Save(Requests* out);
     void BeginSettingsDraft();
 
@@ -119,22 +103,15 @@ private:
     const AppPaths* paths_;
     Preparation* preparation_;
     GpuCapabilities caps_;
+    Art banner_, logo_;
 
     Page page_ = Page::Dashboard;
     SettingsTab settings_tab_ = SettingsTab::Graphics;
-    std::vector<Profile> profiles_;
-    std::string error_, notice_, source_path_, name_, existing_game_, existing_lib_;
-    std::string search_query_;
-    int library_filter_ = 0;  // 0 All, 1 Ready, 2 Favorites, 3 Issues
-
-    // Edit/Remove profile state
-    bool show_edit_modal_ = false;
-    bool show_remove_modal_ = false;
-    Profile edit_profile_;
-    std::string remove_id_, remove_name_;
-
-    GameSource source_;
-    bool scanned_ = false;
+    Installation install_;
+    bool setup_ = false;  // the wizard stands in for the dashboard
+    std::string error_, notice_, base_path_, update_path_;
+    std::vector<std::string> check_lines_;
+    bool checked_ = false, check_ok_ = false;
     int binding_ = -1;  // the binding waiting for a key
     PrepareState last_state_ = PrepareState::Idle;
 };

@@ -7,19 +7,19 @@
 namespace linux_port::theme {
 
 // Core MH4U Guild Palette
-inline constexpr ImVec4 kBgDeep        {0.10f, 0.075f, 0.055f, 1.00f}; // #1A130E dark roasted wood
-inline constexpr ImVec4 kBgPanel       {0.15f, 0.110f, 0.078f, 1.00f}; // #261C14 espresso leather
-inline constexpr ImVec4 kBgCard        {0.19f, 0.140f, 0.098f, 1.00f}; // #302419 warm leather card
-inline constexpr ImVec4 kBgCardHover   {0.24f, 0.175f, 0.120f, 1.00f}; // #3D2D1F lifted leather
-inline constexpr ImVec4 kBgInput       {0.12f, 0.088f, 0.062f, 1.00f}; // #1F1610 recessed input
-inline constexpr ImVec4 kParchment     {0.92f, 0.865f, 0.750f, 1.00f}; // #EBDCBF warm parchment text
-inline constexpr ImVec4 kParchmentDim  {0.72f, 0.655f, 0.540f, 1.00f}; // #B8A78A muted parchment
-inline constexpr ImVec4 kGold          {0.81f, 0.640f, 0.290f, 1.00f}; // #CFA34A antique brass gold
-inline constexpr ImVec4 kGoldBright    {0.93f, 0.785f, 0.435f, 1.00f}; // #EDC86F highlight gold
+inline constexpr ImVec4 kBgDeep        {0.129f, 0.102f, 0.086f, 1.00f};  // #211A16
+inline constexpr ImVec4 kBgPanel       {0.188f, 0.145f, 0.114f, 1.00f};  // #30251D
+inline constexpr ImVec4 kBgCard        {0.251f, 0.192f, 0.149f, 1.00f};  // #403126
+inline constexpr ImVec4 kBgCardHover   {0.306f, 0.239f, 0.180f, 1.00f};  // #4E3D2E
+inline constexpr ImVec4 kBgInput       {0.165f, 0.125f, 0.098f, 1.00f};  // #2A2019
+inline constexpr ImVec4 kParchment     {0.910f, 0.847f, 0.710f, 1.00f};  // #E8D8B5
+inline constexpr ImVec4 kParchmentDim  {0.761f, 0.682f, 0.522f, 1.00f};  // #C2AE85
+inline constexpr ImVec4 kGold          {0.710f, 0.541f, 0.263f, 1.00f};  // #B58A43
+inline constexpr ImVec4 kGoldBright    {0.831f, 0.686f, 0.384f, 1.00f};  // #D4AF62
 inline constexpr ImVec4 kGoldDark      {0.52f, 0.390f, 0.165f, 1.00f}; // #85632A shadow bronze
-inline constexpr ImVec4 kCrimson       {0.62f, 0.180f, 0.150f, 1.00f}; // #9E2E26 guild wax seal red
-inline constexpr ImVec4 kCrimsonBright {0.82f, 0.285f, 0.235f, 1.00f}; // #D1493C alert/error red
-inline constexpr ImVec4 kJade          {0.36f, 0.720f, 0.470f, 1.00f}; // #5CB878 ready/healthy green
+inline constexpr ImVec4 kCrimson       {0.561f, 0.239f, 0.196f, 1.00f};  // #8F3D32
+inline constexpr ImVec4 kCrimsonBright {0.851f, 0.475f, 0.416f, 1.00f};  // #D9796A
+inline constexpr ImVec4 kJade          {0.553f, 0.722f, 0.467f, 1.00f};  // #8DB877
 inline constexpr ImVec4 kAmber         {0.92f, 0.660f, 0.220f, 1.00f}; // #EBA838 warning amber
 inline constexpr ImVec4 kBorder        {0.46f, 0.355f, 0.200f, 0.85f}; // #755B33 bronze frame
 
@@ -31,8 +31,11 @@ void DrawGuildCrest(ImDrawList* dl, ImVec2 center, float radius);
 // Draws a decorative antique-gold horizontal rule with a centered diamond finial.
 void DrawOrnamentalDivider(float width = 0.0f);
 
-// Draws a stylized original parchment/leather banner artwork panel for a game profile.
-void DrawGameBanner(ImVec2 size, const char* title, const char* subtitle, bool ready, bool favorite);
+inline constexpr ImVec4 kSheet    {0.847f, 0.769f, 0.604f, 1.00f};  // #D8C49A parchment panel
+inline constexpr ImVec4 kInk      {0.188f, 0.145f, 0.114f, 1.00f};  // #30251D text on parchment
+
+// The dashboard's title area: the player's own artwork when given, else drawn mountains and the crest.
+void DrawHero(ImVec2 size, ImTextureID banner, ImVec2 banner_size, ImTextureID logo, ImVec2 logo_size);
 
 // Draws a compact rounded status badge pill.
 void DrawBadge(const char* text, const ImVec4& bg, const ImVec4& fg);
