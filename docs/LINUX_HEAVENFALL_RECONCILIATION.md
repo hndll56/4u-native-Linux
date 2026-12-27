@@ -1,6 +1,6 @@
 # Source reconciliation and Heavenfall status (2026-12-27)
 
-> Superseded for Heavenfall support by [HEAVENFALL_LINUX.md](HEAVENFALL_LINUX.md).
+> Historical. Superseded by [HEAVENFALL_LINUX.md](HEAVENFALL_LINUX.md) and [LINUX_CHANGES.md](LINUX_CHANGES.md).
 
 ## Sources
 | Source | Commit |

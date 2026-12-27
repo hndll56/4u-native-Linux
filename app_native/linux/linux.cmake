@@ -12,6 +12,7 @@ add_library(mh4u_linux_session STATIC ${CMAKE_CURRENT_LIST_DIR}/linux_session.cp
             ${CMAKE_CURRENT_LIST_DIR}/core/heavenfall_repo.cpp
             ${CMAKE_CURRENT_LIST_DIR}/core/heavenfall_install.cpp ${CMAKE_CURRENT_LIST_DIR}/core/process.cpp
             ${CMAKE_CURRENT_LIST_DIR}/core/installation.cpp
+            ${CMAKE_CURRENT_LIST_DIR}/core/file_ops.cpp ${CMAKE_CURRENT_LIST_DIR}/core/python_env.cpp
             ${CMAKE_CURRENT_LIST_DIR}/graphics_pipeline.cpp)
 target_compile_features(mh4u_linux_session PUBLIC cxx_std_20)
 target_compile_options(mh4u_linux_session PRIVATE -Wall -Wextra)
@@ -49,3 +50,6 @@ target_link_libraries(mh4u-heavenfall-repo-test PRIVATE ${session})
 
 add_executable(mh4u-heavenfall-install-test ${CMAKE_CURRENT_LIST_DIR}/tests/heavenfall_install_test.cpp)
 target_link_libraries(mh4u-heavenfall-install-test PRIVATE ${session})
+
+add_executable(mh4u-python-env-test ${CMAKE_CURRENT_LIST_DIR}/tests/python_env_test.cpp)
+target_link_libraries(mh4u-python-env-test PRIVATE ${session})

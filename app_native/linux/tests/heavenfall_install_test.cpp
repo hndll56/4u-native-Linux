@@ -1,5 +1,10 @@
 // The installer and launch gate end to end, with stand-ins for Heavenfall's CLI and build_game.py (no game files,
 // no network): a local tagged repository and a small real shared library. Argument: an empty directory.
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -43,6 +48,8 @@ int main(int argc, char** argv) {
           "subprocess.run(['gcc','-shared','-fPIC','-x','c','-','-o',out+'/mh4u_code_native.so'],"
           "input=b'const unsigned rc_ext_size=4096;',check=True)\n"
           "open(out+'/mh4u_code_native.id','w').write('id')\n");
+    Write(tools / "check_game.py",
+          "import sys\nif open(sys.argv[sys.argv.index('--dump')+1]).read() == 'wrong': sys.exit('Incompatible game files')\n");
     Write(root / "rom.cia", "rom");
     Write(root / "update.cia", "update");
 
@@ -114,6 +121,87 @@ int main(int argc, char** argv) {
     fs::rename(live, q.user_dir / "load/mods/_HeavenfallBeta.previous");
     RecoverHeavenfall(q.profile_dir, q.user_dir);
     CHECK(CheckHeavenfall(q.profile_dir, q.user_dir).active);
+
+    // incompatible dumps: refused before the mod is made or anything changes
+    {
+        const std::string before = Read(q.profile_dir / "heavenfall/current.ini");
+        Write(q.update, "wrong");
+        const HfInstallStatus bad = install(false);
+        CHECK(bad.state == HfState::Failed && bad.error.find("Incompatible") != std::string::npos);
+        CHECK(Read(q.profile_dir / "heavenfall/current.ini") == before);
+        Write(q.update, "update");
+    }
+
+    // every code file of every other mod is part of the fingerprint (BPS was missing)
+    fs::rename(root / "gone", repo);
+    CHECK(install(false).state == HfState::Done);
+    CHECK(CheckHeavenfall(q.profile_dir, q.user_dir).active);
+    for (const char* f : {"exefs/code.bps", "code.bps", "exefs/code.ips", "code.bin"}) {
+        const fs::path patch = q.user_dir / "load/mods/Other" / f;
+        const auto lib_before = CheckHeavenfall(q.profile_dir, q.user_dir).code_lib;
+        Write(patch, std::string("one ") + f);
+        CHECK(!CheckHeavenfall(q.profile_dir, q.user_dir).active);
+        CHECK(install(false).state == HfState::Done);
+        CHECK(CheckHeavenfall(q.profile_dir, q.user_dir).code_lib != lib_before);
+        Write(patch, std::string("two ") + f);
+        CHECK(!CheckHeavenfall(q.profile_dir, q.user_dir).active);
+        fs::remove_all(q.user_dir / "load/mods/Other");
+        CHECK(install(false).state == HfState::Done);
+    }
+    Write(q.user_dir / "load/mods/Textures/romfs/a", "data only");
+    CHECK(CheckHeavenfall(q.profile_dir, q.user_dir).active);  // (no code: nothing to rebuild)
+
+    // the process dies at each step of the activation: the next start has a working Heavenfall
+    int release = 4;
+    for (const char* at : {"journal", "old-aside", "mod-live", "order", "committed"}) {
+        const std::string tag = "v0." + std::to_string(release++) + ".0";
+        const std::string old_mod = Read(live / "exefs/code.bin");
+        Release(repo, tag, "ok");
+        const pid_t child = fork();
+        if (child == 0) {
+            HeavenfallInstaller dying;
+            HfInstallRequest r = q;
+            r.check_upstream = true;
+            r.checkpoint = [at](const char* s) { if (std::string(s) == at) _exit(9); };
+            dying.Start(r);
+            dying.Wait();
+            _exit(1);
+        }
+        int status = 0;
+        waitpid(child, &status, 0);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 9);
+        const HfLaunch after = PrepareHeavenfallLaunch(q.config, q.profile_dir, q.user_dir);
+        if (!after.active) std::printf("after %s: %s\n", at, after.reason.c_str());
+        CHECK(after.active);
+        CHECK(Read(live / "exefs/code.bin") == (std::string(at) == "committed" ? tag : old_mod));
+        CHECK(!fs::exists(q.profile_dir / "heavenfall/activation.ini"));
+    }
+
+    // writes fail (as on a full disk): the installed one stays
+    {
+        const std::string old_mod = Read(live / "exefs/code.bin");
+        Release(repo, "v0.20.0", "ok");
+        CHECK(SyncHeavenfallSource(q.source_root, &s.message, q.url) == SyncResult::Updated);
+        const pid_t child = fork();
+        if (child == 0) {
+            signal(SIGXFSZ, SIG_IGN);
+            HeavenfallInstaller full;
+            HfInstallRequest r = q;
+            r.checkpoint = [](const char* s) {
+                if (std::string(s) != "mod-live") return;
+                const rlimit none{0, RLIM_INFINITY};
+                setrlimit(RLIMIT_FSIZE, &none);
+            };
+            full.Start(r);
+            full.Wait();
+            _exit(full.Status().state == HfState::Failed ? 0 : 1);
+        }
+        int status = 0;
+        waitpid(child, &status, 0);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        CHECK(PrepareHeavenfallLaunch(q.config, q.profile_dir, q.user_dir).active);
+        CHECK(Read(live / "exefs/code.bin") == old_mod);
+    }
 
     std::printf("%d failure(s)\n", failed);
     return failed != 0;

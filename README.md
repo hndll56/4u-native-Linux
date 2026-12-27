@@ -59,7 +59,7 @@ Compared to upstream (Android & Windows PC focused), this fork introduces a **fi
 | VSync, Frame Limiter, Frame Pacing, Display Modes | Implemented | Windowed / Fullscreen / Borderless |
 | Heavenfall Mod Beta Manager + Single-Screen Mode | Implemented | HFPS v1–v5 parser, `load_order.txt` backup/restore |
 | XDG Filesystem, SDL3 Audio/Gamepad, Desktop Entry & Icon | Implemented | CMake install ready |
-| Auto-run Heavenfall Python builder inside GUI | Planned | Currently run via CLI once, then toggle in UI |
+| Heavenfall automatic install and update | Implemented | Synthetic tests only; see docs/HEAVENFALL_LINUX.md |
 | Zero-copy Vulkan/DMABUF screen presentation | Planned | Currently transfers screens via `SDL_UpdateTexture` |
 | Real game dump & dedicated GPU runtime validation | Pending user test | Automated tests ran with synthetic data / dummy audio |
 
@@ -69,7 +69,7 @@ Compared to upstream (Android & Windows PC focused), this fork introduces a **fi
 
 ### Dependencies
 ```bash
-sudo pacman -S --needed base-devel cmake ninja python git sdl3 vulkan-headers vulkan-icd-loader
+sudo pacman -S --needed base-devel cmake ninja clang python git sdl3 vulkan-headers vulkan-icd-loader
 ```
 
 ### Configure, Build, Test & Install
@@ -78,7 +78,8 @@ cmake -S app_native -B build-app -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DMH4N_DIR="$PWD/mh4n"
 
-cmake --build build-app --target mh4u-linux mh4u-linux-core-test mh4u-linux-test
+cmake --build build-app --target mh4u-linux mh4u-linux-core-test mh4u-linux-test \
+  mh4u-heavenfall-install-test mh4u-heavenfall-repo-test mh4u-python-env-test
 
 # Run automated tests
 ./build-app/mh4u-linux-core-test
@@ -100,23 +101,11 @@ Useful CLI flags:
 
 ---
 
-## Enabling Heavenfall Mod Beta
+## Heavenfall Mod Beta
 
-1. **Extract** `4u-heavenfall-mod-beta-main.zip`:
-   ```bash
-   unzip 4u-heavenfall-mod-beta-main.zip -d ~/mh4u-mods/
-   ```
-2. **Build the mod folder once** using your own decrypted MH4U `.3ds` and its 1.1 update `.cia`:
-   ```bash
-   cd ~/mh4u-mods/4u-heavenfall-mod-beta-main
-   python3 -m core \
-     --rom "/path/to/MH4U.3ds" \
-     --code "/path/to/MH4U_Update_v1.1.cia" \
-     --out ~/.local/share/mh4u-linux-unofficial/user/load/mods/HeavenfallBeta \
-     --port --single-screen --hud-scale 70
-   ```
-   *(If Heavenfall modifies `exefs/code.bin` / `exheader.bin`, rebuild your game code library `.so` with `mh4n/tools/build_game.py --mods` so the runtime accepts it.)*
-3. **Enable in the UI**: open `./build-app/mh4u-linux --page heavenfall`, click **Enable in load_order.txt**, ensure **Enable Heavenfall Mod Integration** and **Single-Screen Mode** are checked, then click **Save Heavenfall Config**.
+The launcher installs it: set up the game with your decrypted base game and update (USA v1.3.0 or EUR v1.1.0), and
+it downloads the newest Heavenfall release, makes its own Python environment, builds the mod and compiles a library
+for it. Change features on the Heavenfall page. Details: [docs/HEAVENFALL_LINUX.md](docs/HEAVENFALL_LINUX.md).
 
 ---
 
@@ -137,6 +126,8 @@ Useful CLI flags:
 - [docs/LINUX_APPLICATION.md](docs/LINUX_APPLICATION.md) — desktop app notes
 - [docs/LINUX_CONFIGURATION.md](docs/LINUX_CONFIGURATION.md) — configuration reference
 - [docs/LINUX_GAME_PREPARATION.md](docs/LINUX_GAME_PREPARATION.md) — game preparation details
+- [docs/HEAVENFALL_LINUX.md](docs/HEAVENFALL_LINUX.md) — Heavenfall integration
+- [docs/LINUX_CHANGES.md](docs/LINUX_CHANGES.md) — latest changes, tests, open problems
 - [LINUX_PORT_STATUS.md](LINUX_PORT_STATUS.md) — earlier port status & upstream test notes
 - [README.es.md](README.es.md) — original upstream Spanish README
 

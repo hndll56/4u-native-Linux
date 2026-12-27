@@ -45,6 +45,7 @@ public:
 
 private:
     void Run(const PrepareRequest& request);
+    bool CheckGame(const PrepareRequest& request, std::string* error);
     bool Recompile(const PrepareRequest& request, const std::filesystem::path& out, std::string* error);
     void Stage(int step, const char* text);
     void Line(const std::string& line);
@@ -55,6 +56,9 @@ private:
     std::thread thread_;
     std::atomic<bool> cancel_{false};
 };
+
+// Finishes or undoes a library replacement that was cut short (<profile>/code). False if it could not.
+bool RecoverRebuild(const std::filesystem::path& code_dir);
 
 // Removes staging folders whose process is gone (an interrupted preparation). Returns how many.
 int RemoveInterrupted(const std::filesystem::path& profiles);

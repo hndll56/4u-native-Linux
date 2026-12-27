@@ -453,14 +453,18 @@ int main(int argc, char** argv) {
             SDL_RenderClear(renderer);
 
             if (playing && screens.count > 0) {
-                const bool ok_top = top.Update(renderer, screens.top.pixels, screens.top.width, screens.top.height,
-                                               settings, caps.max_texture_size,
-                                               static_cast<int>(layout.top.w), static_cast<int>(layout.top.h));
-                const bool ok_bot = single_screen_active
-                                        ? true
-                                        : bottom.Update(renderer, screens.bottom.pixels, screens.bottom.width,
+                const bool render_top = !single_screen_active || !single_screen_swapped;
+                const bool render_bot = !single_screen_active || single_screen_swapped;
+                const bool ok_top = render_top
+                                        ? top.Update(renderer, screens.top.pixels, screens.top.width, screens.top.height,
+                                                     settings, caps.max_texture_size,
+                                                     static_cast<int>(layout.top.w), static_cast<int>(layout.top.h))
+                                        : true;
+                const bool ok_bot = render_bot
+                                        ? bottom.Update(renderer, screens.bottom.pixels, screens.bottom.width,
                                                         screens.bottom.height, settings, caps.max_texture_size,
-                                                        static_cast<int>(layout.bottom.w), static_cast<int>(layout.bottom.h));
+                                                        static_cast<int>(layout.bottom.w), static_cast<int>(layout.bottom.h))
+                                        : true;
                 if (!ok_top || !ok_bot) {
                     Log(std::string("texture: ") + SDL_GetError(), true);
                     running = false;
@@ -472,11 +476,11 @@ int main(int argc, char** argv) {
                 const SDL_Rect clip_rect{static_cast<int>(layout.viewport.x), static_cast<int>(layout.viewport.y),
                                          static_cast<int>(layout.viewport.w + 0.5f), static_cast<int>(layout.viewport.h + 0.5f)};
                 SDL_SetRenderClipRect(renderer, &clip_rect);
-                if (top.Texture() != nullptr) {
+                if (render_top && top.Texture() != nullptr) {
                     const SDL_FRect dst{layout.top.x, layout.top.y, layout.top.w, layout.top.h};
                     SDL_RenderTexture(renderer, top.Texture(), nullptr, &dst);
                 }
-                if (!single_screen_active && bottom.Texture() != nullptr) {
+                if (render_bot && bottom.Texture() != nullptr) {
                     const SDL_FRect dst{layout.bottom.x, layout.bottom.y, layout.bottom.w, layout.bottom.h};
                     SDL_RenderTexture(renderer, bottom.Texture(), nullptr, &dst);
                 }

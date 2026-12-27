@@ -37,7 +37,7 @@ void SetShownWidth(float fraction);
 /// Changes one of the options above while the game runs (the runner's --set, for tests: one
 /// player of a session at another frame rate once everyone is in, say; the app's in-game
 /// menu). Only options that the hooks read as the game runs can change: fps, refresh_rate,
-/// dither, render_flags_set, render_flags_clear, kick, target, skip, skip_panel, skip_hint,
+/// dither, render_flags_set, render_flags_clear, target, skip, skip_panel, skip_hint,
 /// touch_overlay, quest_overlay, target_overlay (these redo the screen layout at once),
 /// hud_edges, single_screen, the screen filters (bloom, motion_blur, depth_of_field, radial_blur, haze) and
 /// the trace_* options. Call it on the emulation thread. Returns false for any other key.
@@ -81,11 +81,28 @@ void AddCameraTurn(float yaw_degrees, float pitch_degrees);
 /// Whether that hook ran in the last moment (the game is in a camera the mouse can turn): the
 /// app uses the C-stick's way otherwise.
 bool CameraTurnActive();
+// BEGIN heavenfall (B187)
+/// Whether the game's Circle Pad Pro option is off but Heavenfall made the game start its extra pad anyway (the C-stick); the app
+/// then keeps ZL out of the game while the hunter is played (yield_table.h TriggerToGame).
+bool ExtraPadForced();
+// END heavenfall
+// BEGIN heavenfall (B366)
+/// What the frontend shows of the top screen's picture and how the area map is drawn in it, for Heavenfall's HUD Layout
+/// editor: the part shown, left and right in the console's 400 x 240 pixels (wider with wide_render, narrower than the
+/// picture where the PC app's window shows only its middle); the map's move (its touch shift, hud_touch, and the
+/// player's offset), its size (hud_size times its own) and the point it is sized about. On the emulation thread or at a
+/// safe point between frames.
+struct HudPicture {
+    float left = 0.0f, right = 400.0f;
+    float map_dx = 0.0f, map_dy = 0.0f, map_scale = 1.0f, map_anchor[2] = {400.0f, 0.0f};
+};
+HudPicture CurrentHudPicture();
+// END heavenfall
 /// A turn not taken yet is dropped (the mouse stopped being the camera).
 void ClearCameraTurn();
 
-/// The app's ZL and ZR held (a controller's triggers, the touch controls' kick and target buttons), for the port's
-/// own buttons (kick, target, skip, skip_end): the game reads ZL and ZR only from the Circle Pad Pro, with its option
+/// The app's ZL and ZR held (a controller's triggers, the touch controls' ZR and target buttons), for the port's
+/// own buttons (target, skip, skip_end): the game reads ZL and ZR only from the Circle Pad Pro, with its option
 /// on, and without it these are how the port's buttons see them. The game's own use of them is unchanged. Any thread.
 void SetHostTriggers(bool zl, bool zr);
 
@@ -144,6 +161,9 @@ std::uint32_t WheelPicks();
 /// touch screen's panel does with a tap (one monster: on and off; two: the first, the second, off). In a hunt, at the
 /// next frame. Any thread.
 void TapTargetCamera();
+/// heavenfall: the HUD size Heavenfall's installed variant draws at (0.6 to 1; 1 or 0: the game's own), before the game
+/// starts: the HUD parts' boxes (the item bar's touch zone among them) start at it, as a drawn target face would tell
+void SetModHudSize(float size);
 
 /// The parts of the hunting HUD the player can move (the app's layout editor; hud_<key> = dx dy in mh4u.ini, top-screen
 /// pixels to the right and down): the clock, the health and stamina bars, the sharpness, the name plates, the area's
@@ -160,6 +180,10 @@ struct GameState {
     enum Place { PLACE_UNKNOWN = -1, PLACE_OTHER, PLACE_TOWN, PLACE_QUEST };
     int place = PLACE_UNKNOWN;  // the area on top: a town (the villages and the Gathering Hall), a
                                 // quest, or another (the title, the creation, the Arena's equipment)
+    // BEGIN heavenfall: B236, whether Select kicks (Heavenfall's select_kick: Select kicks with START at Menu)
+    int start_option = -1;      // the game's Options > START: 0 Menu, 1 Kick (sGameControl's settings byte
+                                // 0x11, as FUN_002b02fc reads it); -1 not read
+    // END heavenfall
     int town_panel = -1;        // in a town: the touch screen's page (cLbMain+0x172d5): 2 the town map,
                                 // 18 Hunters for Hire, 5 Guild Cards, 8 Gestures, 11 Friends, 0 a page
                                 // inside those (docs/research/game-state.md); -1 not known
@@ -208,6 +232,19 @@ struct GameState {
     HudPart hud[HUD_PART_COUNT];  // HudPartKey's order
 };
 GameState CurrentGameState();
+
+// BEGIN heavenfall (1.1.2, the crash report): what a report at a stop says of the game, async-signal-safe: the last
+// CurrentGameState copied without its lock (a stop's report must not wait; a torn copy is possible), the game's mode
+// (sGameControl +0x2b: 1 a quest, 2 a town, 3 the Arena's equipment) and, in a quest, its number (the quest holder's
+// +0xad50, as presence.cpp reads it), both read with `read` (a safe read of the guest's memory, false where it can't);
+// -1 where they are not known.
+struct StopFacts {
+    GameState state;
+    int mode = -1;
+    int quest = -1;
+};
+StopFacts FactsAtStop(bool (*read)(std::uint32_t address, void* out, std::size_t size));
+// END heavenfall
 
 #ifndef __ANDROID__
 /// (the PC app's Discord Rich Presence, presence.cpp) the area map's layout the top screen drew last: ui<n>, the map's

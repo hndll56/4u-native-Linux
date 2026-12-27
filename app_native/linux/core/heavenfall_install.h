@@ -10,6 +10,7 @@
 #pragma once
 #include <atomic>
 #include <deque>
+#include <functional>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -30,6 +31,8 @@ struct HfInstallRequest {
     std::filesystem::path log_file;      // empty: none
     std::string python = "python3", compiler, url = kHeavenfallUpstream;
     bool fetch_compiler = false;
+    std::filesystem::path venv_dir;      // the launcher's Python environment; empty: `python` as it is
+    std::function<void(const char*)> checkpoint;  // tests only: called between the steps of the activation
     bool check_upstream = false;         // "Update Heavenfall"; a missing source is downloaded either way
     HeavenfallConfig config;
 };
@@ -71,6 +74,9 @@ struct HfLaunch {
 
 // True if the live HeavenfallBeta folder was made by this installer (not copied in by the player).
 bool HeavenfallIsManaged(const std::filesystem::path& user_dir);
+
+// What of the other code mods goes into the library, in load order. Empty when there is none.
+std::string CodeModsFingerprint(const std::filesystem::path& mods_dir);
 
 // Repairs an activation that was interrupted. No network.
 void RecoverHeavenfall(const std::filesystem::path& profile_dir, const std::filesystem::path& user_dir);

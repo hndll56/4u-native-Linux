@@ -365,6 +365,54 @@ void TestXdgPaths() {
     Check(linux_port::CacheDir() == fs::path("/tmp/mh4u-xdg-cache") / linux_port::kDirName, "XDG_CACHE_HOME");
 }
 
+void TestRebuildKeepsLibrary(const fs::path& root) {
+    const fs::path tools = root / "tools", profile = root / "profiles" / "game", code = profile / "code";
+    Write(root / "update.cia", "u");
+    Write(code / "mh4u_code_native.so", "old so");
+    Write(code / "mh4u_code_native.id", "old id");
+    Write(tools / "build_game.py",
+          "import os,sys\nout=sys.argv[sys.argv.index('--out')+1]+'/recomp/linux'; os.makedirs(out)\n"
+          "open(out+'/mh4u_code_native.so','wb').write(bytes([127,69,76,70,2,1,1]+[0]*9+[3,0,62,0,0,0]))\n"
+          "open(out+'/mh4u_code_native.id','w').write('new id')\n");
+    auto rebuild = [&] {
+        linux_port::PrepareRequest r;
+        r.rebuild_only = true;
+        r.update = root / "update.cia";
+        r.profiles = root / "profiles";
+        r.target_profile_dir = profile;
+        r.tools = tools;
+        linux_port::Preparation p;
+        p.Start(r);
+        p.Wait();
+        return p.Status().state;
+    };
+    auto read = [&](const char* name) {
+        std::ifstream in(code / name);
+        std::string s;
+        std::getline(in, s);
+        return s;
+    };
+    // no checker, or one that refuses: nothing is replaced
+    Check(rebuild() == linux_port::PrepareState::Failed, "rebuild without check_game.py is refused");
+    Write(tools / "check_game.py", "import sys; sys.exit('Incompatible game files')\n");
+    Check(rebuild() == linux_port::PrepareState::Failed, "incompatible dump is refused");
+    Check(read("mh4u_code_native.so") == "old so", "library untouched after refusal");
+    // the backup cannot be made: nothing is replaced
+    Write(tools / "check_game.py", "pass\n");
+    fs::create_directories(code / "mh4u_code_native.so.bak");
+    Check(rebuild() == linux_port::PrepareState::Failed, "failed backup stops the rebuild");
+    Check(read("mh4u_code_native.id") == "old id", "library untouched after failed backup");
+    fs::remove_all(code / "mh4u_code_native.so.bak");
+    Check(rebuild() == linux_port::PrepareState::Done, "rebuild succeeds");
+    Check(read("mh4u_code_native.id") == "new id", "new library installed");
+    // cut short between the two renames: both come back from the backups
+    Write(code / "mh4u_code_native.id.new", "half");
+    Write(code / ".rebuild-journal", "had\n");
+    Check(linux_port::RecoverRebuild(code), "recovery runs");
+    Check(read("mh4u_code_native.so") == "old so" && read("mh4u_code_native.id") == "old id", "pair restored");
+    Check(!fs::exists(code / ".rebuild-journal"), "journal removed");
+}
+
 }  // namespace
 
 int main() {
@@ -379,6 +427,7 @@ int main() {
     TestProfiles(tmp);
     TestHeavenfall(tmp);
     TestInstallation(tmp);
+    TestRebuildKeepsLibrary(tmp / "rebuild");
     TestXdgPaths();
 
     fs::remove_all(tmp);

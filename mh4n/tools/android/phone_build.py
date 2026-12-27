@@ -6,6 +6,7 @@ whatever the pipeline accepts and checks on a PC it accepts and checks here too.
 
     python3 phone_build.py --update UPDATE.cia [--game GAME.cci] [--game-mods FOLDER | --user-mods USER | --mod FOLDER]
                            --work DIR --dest FOLDER --cc COMPILER [--jobs N] [--expect-id ID] [--clean]
+                           [--cache DIR] [--tuning FILE]
 
 The code mods (they have to be the ones the game will run with): --game-mods, the game folder's mods/ as the app copies
 it to the phone's user folder (the first build: nothing is copied yet); --user-mods, the app's user folder, whose
@@ -21,12 +22,21 @@ Besides build_game.py's own output it prints lines for the app, each starting wi
     @@id ID                     the code library id these tools give (the app compares it with its own first)
     @@stage NAME                extract, version, mods, recompile, shaders, compile, link, install
     @@progress NAME DONE TOTAL  how far a stage is
+    @@bytes compile DONE TOTAL  beside it while compiling: the bytes of C of the units with their object, of all
     @@error NAME MESSAGE        the stage that failed and why (the last line of a failed run)
     @@done PATH                 the library is in place, with its .id beside it
 
-Resuming: the work folder stays between runs. The recompiled C is written only where it changed and an object is
-compiled again only when its C is newer (tools/recomp/build.py), so a run cut short (the app closed, the phone too hot,
-no battery) goes on from the objects already made; an object the cut left half written is found here and made again.
+Memory and space (config/build_tuning.json, tools/build_tuning.py): before anything, the space a build needs is checked
+(the objects' cache gives up its oldest objects when that makes room); before the translation, its memory; while
+compiling, as many compiles run as the cores allow (--jobs) while their expected memory fits the memory available, and
+one the system stops for its memory is compiled again alone, then one function per file; a stop that is not the
+memory's (a signal other than SIGKILL) is compiled again beside the others first (tools/recomp/jobs.py).
+
+Resuming: the work folder stays between runs. The recompiled C is written only where it changed and every object goes
+into the objects' cache (--cache, beside the work folder: --clean leaves it) as it is made, keyed by its C, flags and
+compiler (tools/recomp/objcache.py), so a run cut short (the app closed, the phone too hot, no battery) goes on from
+the objects already made, and a new version of a mod compiles only the C it changed; an object the cut left half
+written is found here and made again.
 The library reaches --dest only whole (written beside it, then renamed), with its .id.
 The stages before the compile (the extraction, the code mods, the analysis and the translation to C with its function
 list, the geometry shaders: minutes of every core on a phone) are done again only when what they are made from changed:
@@ -42,13 +52,16 @@ Everything this writes is made from the player's own game and stays on the phone
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import hashlib
 import io
 import os
 import re
 import shutil
+import signal
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -60,10 +73,13 @@ sys.path.insert(0, TOOLS)
 
 import build_game  # noqa: E402
 
-TITLE = "0004000000126300"
+import build_tuning  # noqa: E402
+from recomp import jobs as compile_jobs  # noqa: E402
+from recomp import objcache  # noqa: E402
+
+STAGED = "mod"           # the staged mod's folder in load/mods: no title's id, which only that region's game would read
 LIBRARY = "libmh4u_code_native.so"
-# room the work folder needs: the recompiled C (about 330 MB), its objects (140 MB) and Zig's copies of them (140 MB)
-WORK_SPACE = 800 << 20
+CACHE = "object-cache"   # the objects' cache, beside the work folder (which --clean deletes)
 
 
 def emit(line: str) -> None:
@@ -76,7 +92,8 @@ STAMP = "inputs.txt"
 WHOLE = 128 << 20      # a file up to this size is hashed whole (the update: 48 MB, under a second on a phone)...
 END = 1 << 20          # ...a larger one (the game's .3ds: GBs, a minute to read) by its size, its date and its two ends
 SMALL = 64 << 10       # in a mods folder: the files the code mods are made of, and small ones (an order, a switch),
-CODE_NAMES = {"code.bin", "code.ips", "code.bps", "exheader.bin"}  # whole; the rest (romfs) by their sizes
+# whole; the rest (romfs) by their sizes (a mod's packs too: its recomp.json holds their SHA-1, code_mods.MANIFEST)
+CODE_NAMES = {"code.bin", "code.ips", "code.bps", "exheader.bin", "recomp.json"}
 # the tools as the app packs them (its scripts/pack_builder_tools.py: tools/ and config/ without the PC's research)
 TOOL_TOPS = ("tools", "config")
 TOOL_SKIP = {"__pycache__", "ghidra", "native", "harness", "tests"}
@@ -172,11 +189,12 @@ def drop_stamp(work: str) -> None:
         pass
 
 
-# The translation's steps (recompile(), then the geometry shaders) and the share of its time each takes, between what a
-# PC (98 s: 35 the first analysis, 2 where its code is, 3 the data pointers, 12 the second analysis, 46 the writing of
-# the C) and a Moto g06 of 4 GB, which swaps, measured (571 s: the code's place and the data pointers 149 of them): the
-# progress of the stage "recompile" goes through them (Stages.translated, translation_progress)
-TRANSLATION = (("first", 0.32), ("cover", 0.06), ("pointers", 0.06), ("second", 0.12), ("writing", 0.42),
+# The translation's steps (recompile(), then the geometry shaders) and the share of its time each takes, as a PC
+# measured it (171 s: 31 the first analysis, 5 where its code is, 2 the data pointers, 35 the second analysis, 97 the
+# writing of the C; the instructions are decoded again in the last two, as the analysis keeps none, and in about 220 MB
+# nothing swaps, where the translator that kept them all made a Moto g06 of 4 GB swap through the code's place and the
+# data pointers): the progress of the stage "recompile" goes through them (Stages.translated, translation_progress)
+TRANSLATION = (("first", 0.18), ("cover", 0.03), ("pointers", 0.01), ("second", 0.20), ("writing", 0.56),
                ("shaders", 0.02))
 
 
@@ -268,6 +286,117 @@ class Tail(io.TextIOBase):
         sys.__stderr__.flush()
 
 
+class Failures:
+    """The commands the build ran through subprocess.run that ended badly (their words, their exit, their stderr's
+    tail), the last few: a step that stops the build with no message of its own (recomp/build.py raises SystemExit with
+    its command's stderr, empty when a signal killed it) still leaves what is known of it here, for the log."""
+
+    KEEP = 8
+
+    def __init__(self):
+        self.items: list[tuple[str, int, str]] = []
+
+    def add(self, argv, rc: int, stderr) -> None:
+        words = " ".join(str(a) for a in argv) if isinstance(argv, (list, tuple)) else str(argv)
+        self.items = (self.items + [(words[:300], rc, (stderr or "")[-1500:])])[-self.KEEP:]
+
+    @contextlib.contextmanager
+    def watching(self):
+        real = subprocess.run
+
+        def run(*popenargs, **kwargs):
+            r = real(*popenargs, **kwargs)
+            if r.returncode:
+                self.add(popenargs[0] if popenargs else kwargs.get("args", ""), r.returncode, r.stderr)
+            return r
+        subprocess.run = run
+        try:
+            yield
+        finally:
+            subprocess.run = real
+
+
+def exit_words(rc: int) -> str:
+    """A return code as it reads in the log: a negative one is the signal that killed the process."""
+    if rc < 0:
+        try:
+            name = signal.Signals(-rc).name
+        except ValueError:
+            name = "an unknown signal"
+        return f"killed by {name} (signal {-rc})"
+    if 128 < rc < 160:
+        return f"exit {rc} (128 + {rc - 128}: what a kill by signal {rc - 128} shows as in a shell)"
+    return f"exit {rc}"
+
+
+def stop_report(stage: str, message: str, tail: str, failures: Failures) -> list[str]:
+    """What is known when a build stops, as log lines: the stage, the message (or that there was none), the commands
+    that ended badly and the build's stderr."""
+    message = " ".join(str(message).split())
+    lines = [f"the build stopped in the {stage} stage" + (f": {message}" if message else "")]
+    if not message:
+        lines.append("  the step that stopped it gave no message")
+    for words, rc, err in failures.items:
+        err = err.strip()
+        lines.append(f"  a command that ended badly: {words} -> {exit_words(rc)}"
+                     + (f"; its stderr ended: {err[-300:]}" if err else "; nothing on its stderr"))
+    tail = tail.strip()
+    if tail:
+        lines.append(f"  the build's stderr ended: {tail[-1500:]}")
+    elif not any(err.strip() for _, _, err in failures.items):
+        lines.append("  nothing was written to the build's stderr")
+    return lines
+
+
+AGAIN_ENV = "HEAVENFALL_BUILD_AGAIN"   # (set in the fresh process of a retry: it never retries again)
+
+
+def again_argv(argv: list[str]) -> list[str]:
+    """The command of this builder run again from the start, in a fresh process, with the same arguments (unbuffered,
+    as the app starts it: BuilderService)."""
+    return [sys.executable, "-u", os.path.abspath(__file__), *argv]
+
+
+def run_again_fresh(argv: list[str]):
+    """The retry of a compile-stage stop, as the app's Resume does it: this process is replaced by a fresh run of the
+    builder with the same arguments (the same pid and output, so the app reads on), which keeps the translation and
+    goes straight to the compile. Run in the process that made the translation, the last link was stopped by SIGABRT
+    with nothing on its stderr three times out of three (B168); in a fresh process it went through every time, with
+    less memory available."""
+    def again(_cmd):
+        sys.stdout, sys.stderr = sys.__stdout__, sys.__stderr__
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.environ[AGAIN_ENV] = "1"
+        os.execv(sys.executable, again_argv(argv))
+    return again
+
+
+def build_with_retry(run, cmd: list[str], tap: Stages, errors: Tail, failures: Failures, zig_cache: str,
+                     again=None):
+    """run(cmd) (build_game.main); a stop in the compile stage is tried once more, with --compile-only (the translation
+    is kept and the objects' cache gives back what was made), after saying what is known of it: by again(cmd) when
+    given (run_again_fresh: a fresh process), else by run. A stop that repeats goes on as it is, and so does a stop in
+    the fresh process of a retry. Zig's cache with an object gone that its record still names (a Galaxy S25 Ultra,
+    after some seventy cuts of one build by the heat rule: a compile of the same C again fails with "cannot open
+    .../zig-cache/o/.../X.o") is emptied first: the cache only saves compiling the same C twice."""
+    try:
+        return run(cmd)
+    except SystemExit as e:
+        if e.code in (0, None) or tap.stage != "compile" or os.environ.get(AGAIN_ENV):
+            raise
+        message = e.code if isinstance(e.code, str) else f"stopped with code {e.code}"
+        for line in stop_report(tap.stage, message, errors.text, failures):
+            emit(line)
+        if "zig-cache" in errors.text and os.path.isdir(zig_cache):
+            print("Zig's cache names a file it no longer has: emptied")
+            shutil.rmtree(zig_cache, ignore_errors=True)
+        print("the compile goes on once more (the translation is kept, the objects made are in the cache)"
+              + (", in a fresh process" if again else ""))
+        errors.text = ""
+        return (again or run)(cmd if "--compile-only" in cmd else cmd + ["--compile-only"])
+
+
 def whole_object(path: str) -> bool:
     """An ELF object whose section headers are all inside the file: one cut short while it was written isn't."""
     try:
@@ -295,38 +424,55 @@ def drop_broken_objects(obj_dir: str) -> int:
 
 
 class CompileProgress(threading.Thread):
-    """While compiling: how many of the C files have their object (build.py prints only every 20 files)."""
+    """While compiling: how many of the C files have their object (build.py prints only every 20 files), and the bytes
+    of C they hold: `@@progress compile DONE TOTAL` (the files) and, beside it, `@@bytes compile DONE TOTAL` (the C's
+    bytes of the files with their object, of all the files; the app's time left counts bytes when the builder says
+    them, files when it is an older builder)."""
 
     def __init__(self, recomp_dir: str):
         super().__init__(daemon=True)
         self.src = os.path.join(recomp_dir, "src")
         self.obj = os.path.join(recomp_dir, "obj")
         self.stop = threading.Event()
+        self.last: tuple | None = None
+
+    def counts(self) -> tuple[int, int, int, int]:
+        """(files done, files in all, C bytes done, C bytes in all)."""
+        sources = [f[:-2] for f in os.listdir(self.src) if f.endswith(".c")]
+        done = done_bytes = total_bytes = 0
+        objects = os.listdir(self.obj) if os.path.isdir(self.obj) else []
+        for s in sources:
+            path = os.path.join(self.src, s + ".c")
+            stat = os.stat(path)
+            total_bytes += stat.st_size
+            if any(o.startswith(s + "-") and o.endswith(".o")
+                   and os.path.getmtime(os.path.join(self.obj, o)) >= stat.st_mtime
+                   for o in objects):
+                done += 1
+                done_bytes += stat.st_size
+        return done, len(sources) + 1, done_bytes, total_bytes  # (+1: rc_dll.c, the glue)
+
+    def lines(self) -> list[str]:
+        """The lines to say now: none when nothing changed since the last ones."""
+        now = self.counts()
+        if now == self.last:
+            return []
+        self.last = now
+        return [f"@@progress compile {now[0]} {now[1]}", f"@@bytes compile {now[2]} {now[3]}"]
 
     def run(self):
-        last = None
         while not self.stop.wait(3):
             try:
-                sources = [f[:-2] for f in os.listdir(self.src) if f.endswith(".c")]
-                done = 0
-                objects = os.listdir(self.obj) if os.path.isdir(self.obj) else []
-                for s in sources:
-                    src_time = os.path.getmtime(os.path.join(self.src, s + ".c"))
-                    if any(o.startswith(s + "-") and o.endswith(".o") and os.path.getmtime(os.path.join(self.obj, o)) >= src_time
-                           for o in objects):
-                        done += 1
-                now = (done, len(sources) + 1)  # (+1: rc_dll.c, the glue)
-                if now != last:
-                    emit(f"@@progress compile {now[0]} {now[1]}")
-                    last = now
+                for line in self.lines():
+                    emit(line)
             except OSError:
                 pass
 
 
 def stage_mod(mod: str, user_dir: str) -> str:
-    """The code mod as build_game.py reads it (load/mods/<title>, Azahar's layout), from the folder the player chose: a
-    mods folder with 0004000000126300 in it (or a mod's folder with it inside), or the mod's own folder (with exefs):
-    what the PC scripts beside this file take."""
+    """The code mod as build_game.py reads it (a folder of load/mods), from the folder the player chose: a
+    mods folder with 0004000000126300 or 0004000000126100 in it (or a mod's folder with it inside), or the mod's own
+    folder (with exefs): what the PC scripts beside this file take."""
     title = None
     for depth_dir in [mod] + sorted(os.path.join(mod, d) for d in os.listdir(mod) if os.path.isdir(os.path.join(mod, d))):
         for name in sorted(os.listdir(depth_dir)) if os.path.isdir(depth_dir) else []:
@@ -338,9 +484,9 @@ def stage_mod(mod: str, user_dir: str) -> str:
     if title is None and os.path.isdir(os.path.join(mod, "exefs")):
         title = mod
     if title is None:
-        raise SystemExit(f"there is no {TITLE} or exefs folder in {mod}")
+        raise SystemExit(f"there is no 0004000000126300, 0004000000126100 or exefs folder in {mod}")
     shutil.rmtree(user_dir, ignore_errors=True)
-    dest = os.path.join(user_dir, "load", "mods", TITLE)
+    dest = os.path.join(user_dir, "load", "mods", STAGED)
     os.makedirs(os.path.dirname(dest))
     shutil.copytree(title, dest)
     return title
@@ -375,64 +521,80 @@ def install(lib: str, dest_dir: str) -> str:
         with open(part, "rb+") as f:
             os.fsync(f.fileno())
         os.replace(part, dst)
+    # the objects' key these tools compile with, beside the library: the launcher records it with the library's id, to say
+    # before an update whether the objects the phone keeps would still serve (build_game.objects_key)
+    key_file = build_game.key_path(os.path.join(dest_dir, LIBRARY))
+    with open(key_file + ".part", "w", encoding="ascii") as f:
+        f.write(build_game.objects_key() + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(key_file + ".part", key_file)
     return pairs[0][1]
 
 
+def folder_bytes(top: str) -> int:
+    total = 0
+    for root, _, files in os.walk(top):
+        for f in files:
+            try:
+                total += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return total
+
+
+def space_needed(work: str, cache_dir: str, tuning: dict) -> tuple[int, str]:
+    """The MB of free space the build still lacks (0: it has enough) and the numbers it went by. The build needs
+    config/build_tuning.json's space (build_tuning.space_needed_mb); the work folder's files count as room (a run
+    writes over them or uses them again), and when that isn't enough the objects' cache gives up its oldest objects
+    down to its floor."""
+    need = build_tuning.space_needed_mb(tuning)
+    work_mb = folder_bytes(work) >> 20
+    free_mb = shutil.disk_usage(work).free >> 20
+    dropped = 0
+    if free_mb + work_mb < need and os.path.isdir(cache_dir):
+        c = tuning["cache"]
+        cache = objcache.ObjectCache(cache_dir, c["keep_free_mb"], c["max_mb"], tuning["space"]["cache_floor_mb"])
+        dropped, _ = cache.shrink((need - free_mb - work_mb) << 20)
+        free_mb = shutil.disk_usage(work).free >> 20
+    why = (f"space: the build needs {need} MB; {free_mb} MB free, {work_mb} MB in the work folder"
+           + (f", {dropped} of the objects' cache's oldest objects dropped" if dropped else ""))
+    return max(0, need - free_mb - work_mb), why
+
+
+def memory_check(tuning: dict, meminfo: str = "/proc/meminfo") -> tuple[str | None, str]:
+    """The translation's memory (config/build_tuning.json translation.peak_mb: one process holds the whole code's
+    analysis) against the device's: (the reason it can never fit, or None; a line for the log). A device that has it
+    in all but not free now goes on: Android stops apps in the background to give memory to the one in front, and
+    swap takes the rest (slower). Where /proc/meminfo can't be read (a PC) nothing is checked."""
+    peak = tuning["translation"]["peak_mb"]
+    try:
+        info = compile_jobs.read_meminfo(meminfo)
+    except OSError:
+        return None, f"memory: the translation needs about {peak} MB (not checked here)"
+    total = (info.get("MemTotal", 0) + info.get("SwapTotal", 0)) >> 10
+    free = (info.get("MemAvailable", 0) + info.get("SwapFree", 0)) >> 10
+    line = f"memory: the translation needs about {peak} MB; {free} MB available now, {total} MB in all with swap"
+    if total and total < peak:
+        return (f"the translation of the game's code needs about {peak} MB of memory and this device has {total} MB "
+                f"in all (with its swap)"), line
+    if free < peak:
+        line += " (apps in the background will be stopped to make room, or swap used: slower)"
+    return None, line
+
+
 def lean_recompile() -> None:
-    """The translator's memory, given back as soon as it is no longer read, for a phone's few GB (the same C comes out):
-     - recompile() analyses the code twice, the second time with the entry points found through data pointers, and the
-       first analysis's functions and the sets made from them (every halfword the code covers) stay alive until it
-       returns, through the second analysis and the writing of the C: they go once data_pointer_entries() has used them;
-     - build_game.py keeps recompile()'s result, with every function of the second analysis, until it returns, so
-       through the whole compile, and reads only the report and the problems from it: the functions go as soon as
-       recompile() returns."""
+    """The translator's memory on a phone's few GB (the same C comes out). The translator itself lets go of what it no
+    longer reads (recomp/analysis.py: each function's decoded instructions once it is analysed, decoded again when its
+    C is written; recompile.py: the first analysis's functions and its cover once the data pointers are found, each
+    function once its C is written): about 220 MB; here, Python's collector of reference cycles is kept off while it
+    runs."""
     import gc
     rc = build_game.recompile
-    original, cover_of, pointers = rc.recompile, rc.code_cover, rc.data_pointer_entries
-    first = []
 
-    def code_cover(funcs):
-        first.append(funcs)
-        return cover_of(funcs)
-
-    def data_pointer_entries(img, an, segments, known, cover, fall_into, *rest, **kw):
-        extra = pointers(img, an, segments, known, cover, fall_into, *rest, **kw)
-        for held in (cover, fall_into):
-            for s in held.values():
-                s.clear()
-        known.clear()
-        for funcs in first:
-            funcs.clear()
-        first.clear()
-        gc.collect()
-        return extra
-
-    def recompile(*a, **k):
-        res = original(*a, **k)
-        res.pop("funcs", None)
-        gc.collect()
-        return res
-    rc.code_cover, rc.data_pointer_entries, rc.recompile = code_cover, data_pointer_entries, recompile
-
-    # every decoded instruction keeps its C statements as strings, and most are the same few thousand texts
-    # ("R(0) = R(1);"): one copy of each (sys.intern), the same strings and so the same C
-    from recomp import arm, thumb
-
-    def interned(decode):
-        def wrapper(self, *a, **k):
-            ins = decode(self, *a, **k)
-            if ins.body:
-                ins.body = [sys.intern(s) for s in ins.body]
-            if ins.pcexpr:
-                ins.pcexpr = sys.intern(ins.pcexpr)
-            return ins
-        return wrapper
-    arm.ArmTranslator.decode = interned(arm.ArmTranslator.decode)
-    thumb.ThumbTranslator.decode = interned(thumb.ThumbTranslator.decode)
-
-    # Python's collector of reference cycles walks every object the analysis keeps (a phone of 4 GB swaps much of the
-    # translator's 2.5 GB out, and a collection reads it all back); the translation makes no cycles worth collecting
-    # (the same peak with it off, measured) and the collections above stay: off until the C is written
+    # the collector walks every object the analysis keeps (when the translator kept every decoded instruction, a phone
+    # of 4 GB swapped much of its memory out, and a collection read it all back); the translation makes no cycles worth
+    # collecting (the same peak with it off, measured): off until the C is written, then one collection
     def collected(run):
         def wrapper(*a, **k):
             was = gc.isenabled()
@@ -442,6 +604,7 @@ def lean_recompile() -> None:
             finally:
                 if was:
                     gc.enable()
+                gc.collect()
         return wrapper
     rc.recompile = collected(rc.recompile)
 
@@ -567,14 +730,19 @@ def main(argv=None) -> int:
     ap.add_argument("--work", required=True, help="the work folder (kept between runs to go on where one stopped)")
     ap.add_argument("--dest", required=True, help="the folder the library and its .id go to (the game's folder)")
     ap.add_argument("--cc", required=True, help="the C compiler (the app's libzigcc.so)")
-    ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2)
+    ap.add_argument("--jobs", type=int, default=os.cpu_count() or 2,
+                    help="the most compiles at once (default: the cores); as many run as the memory available holds")
     ap.add_argument("--expect-id", default="", help="the id the app wants: anything else stops before the long part")
     ap.add_argument("--clean", action="store_true", help="once the library is in place, delete the work folder (its C, "
                     "objects and Zig's cache: about 600 MB; a run after that starts from the beginning)")
+    ap.add_argument("--cache", help="the compiled objects' cache, kept across builds and mod versions (default: "
+                    f"{CACHE} beside the work folder; never inside it: --clean deletes that)")
+    ap.add_argument("--tuning", default=build_tuning.PATH, help="the build's numbers (config/build_tuning.json)")
     args = ap.parse_args(argv)
 
     t0 = time.time()
     tap = Stages()
+    errors, failures = Tail(), Failures()   # (what the build wrote on stderr; the commands that ended badly)
     emit(f"@@pid {os.getpid()}")
     lib_id = build_game.code_library_id(True, False)
     emit(f"@@id {lib_id}")
@@ -582,13 +750,22 @@ def main(argv=None) -> int:
         emit(f"@@error tools these tools make libraries with id {lib_id}, the app wants {args.expect_id}")
         return 1
     try:
+        try:
+            tuning = build_tuning.load(args.tuning)
+        except build_tuning.TuningError as e:
+            emit(f"@@error tools {' '.join(str(e).split())}")
+            return 1
         os.makedirs(args.work, exist_ok=True)
-        free = shutil.disk_usage(args.work).free
+        cache_dir = args.cache or os.path.join(os.path.dirname(os.path.abspath(args.work)), CACHE)
+        if os.path.abspath(cache_dir).startswith(os.path.abspath(args.work) + os.sep) and args.clean:
+            emit(f"@@error cache the objects' cache {cache_dir} is inside the work folder, which --clean deletes")
+            return 1
         out = os.path.join(args.work, "game")
         recomp = os.path.join(out, "recomp")
-        have = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(args.work) for f in fs)
-        if free + have < WORK_SPACE:
-            emit(f"@@error space {(WORK_SPACE - have - free) >> 20} MB more free space needed")
+        need, why = space_needed(args.work, cache_dir, tuning)
+        print(why)
+        if need > 0:
+            emit(f"@@error space {need} MB more free space needed ({why})")
             return 1
         dropped = drop_broken_objects(os.path.join(recomp, "obj"))
         if dropped:
@@ -616,7 +793,16 @@ def main(argv=None) -> int:
             if kept_inputs:
                 print("the last run's translation isn't for these inputs (or its C is gone): translating again")
 
-        cmd = ["--dump", args.update, "--native", "--android", "--cc", args.cc, "--out", out, "-j", str(args.jobs)]
+        if not reuse:
+            never, line = memory_check(tuning)
+            print(line)
+            if never:
+                emit(f"@@error memory {never}")
+                return 1
+
+        # (--jobs is the ceiling: the compiles running follow the memory available, recomp/jobs.py)
+        cmd = ["--dump", args.update, "--native", "--android", "--cc", args.cc, "--out", out, "-j", str(args.jobs),
+               "--tuning", args.tuning, "--jobs-by-memory", "--object-cache", cache_dir]
         if args.game:
             cmd += ["--romfs", args.game]
         # (build_game.py with --game-mods also reads every mod of a user folder that is on: mh4n feat-4ucode)
@@ -659,21 +845,10 @@ def main(argv=None) -> int:
         tap.on_stage = on_stage
         sys.stdout = tap
         try:
-            errors = Tail()
             sys.stderr = errors
-            try:
-                build_game.main(cmd)
-            except SystemExit as e:
-                # Zig's cache with an object gone that its record still names: a compile of the same C again fails with
-                # "cannot open .../zig-cache/o/.../X.o" (a Galaxy S25 Ultra, after some seventy cuts of one build by the
-                # heat rule). The cache only saves compiling the same C twice: emptied, the compile goes on once more
-                zig_cache = os.path.join(args.work, "zig-cache")
-                if e.code in (0, None) or tap.stage != "compile" or "zig-cache" not in errors.text or \
-                        not os.path.isdir(zig_cache):
-                    raise
-                print("Zig's cache names a file it no longer has: emptied, the compile goes on")
-                shutil.rmtree(zig_cache, ignore_errors=True)
-                build_game.main(cmd if "--compile-only" in cmd else cmd + ["--compile-only"])
+            with failures.watching():
+                build_with_retry(build_game.main, cmd, tap, errors, failures, os.path.join(args.work, "zig-cache"),
+                                 again=run_again_fresh(sys.argv[1:] if argv is None else list(argv)))
         finally:
             progress.stop.set()
             sys.stdout, sys.stderr = sys.__stdout__, sys.__stderr__
@@ -688,18 +863,26 @@ def main(argv=None) -> int:
         if e.code in (0, None):
             return 0
         message = str(e.code) if not isinstance(e.code, int) else f"stopped with code {e.code}"
+        for line in stop_report(tap.stage, message, errors.text, failures):
+            emit(line)
         emit(f"@@error {tap.stage} {' '.join(message.split())}")
         return 1
     except OSError as e:
         traceback.print_exc()
+        for line in stop_report(tap.stage, str(e), errors.text, failures):
+            emit(line)
         kind = "space" if e.errno == errno.ENOSPC else tap.stage
         emit(f"@@error {kind} {e}")
         return 1
     except MemoryError:
+        for line in stop_report(tap.stage, "out of memory", errors.text, failures):
+            emit(line)
         emit(f"@@error memory {tap.stage}")
         return 1
     except Exception as e:  # noqa: BLE001 (any other failure: the app shows it, the log has the traceback)
         traceback.print_exc()
+        for line in stop_report(tap.stage, f"{type(e).__name__}: {e}", errors.text, failures):
+            emit(line)
         emit(f"@@error {tap.stage} {type(e).__name__}: {' '.join(str(e).split())}")
         return 1
 

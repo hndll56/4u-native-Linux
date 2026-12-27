@@ -1,5 +1,6 @@
 #include "core/preparation.h"
 
+#include "core/file_ops.h"
 #include "core/process.h"
 
 #include <fcntl.h>
@@ -35,7 +36,68 @@ void RemoveStaging(const fs::path& staging) {
     }
 }
 
+// Puts the built library and its id in place of the old pair: both or neither.
+bool ReplaceLibrary(const fs::path& built, const fs::path& code_dir, std::string* error) {
+    std::error_code ec;
+    fs::create_directories(code_dir, ec);
+    if (ec) return *error = "cannot create " + code_dir.string() + ": " + ec.message(), false;
+    const FileLock lock(code_dir / ".lock", true);
+    if (!lock.held()) return *error = "cannot lock " + code_dir.string(), false;
+    const fs::path so = code_dir / (std::string(kLibrary) + ".so"), id = code_dir / (std::string(kLibrary) + ".id");
+    for (const fs::path& dst : {so, id}) {
+        if (!CopyFileDurable(built / dst.filename(), dst.string() + ".new", error)) return false;
+    }
+    const bool had = fs::exists(so, ec) && fs::exists(id, ec);
+    if (had) {
+        for (const fs::path& dst : {so, id}) {
+            if (!CopyFileDurable(dst, dst.string() + ".bak", error)) return false;  // (no backup, no change)
+        }
+    }
+    if (!WriteFileDurable(code_dir / ".rebuild-journal", had ? "had\n" : "new\n", error)) return false;
+    for (const fs::path& dst : {so, id}) {
+        fs::rename(dst.string() + ".new", dst, ec);
+        if (ec) {
+            *error = "cannot install " + dst.string() + ": " + ec.message();
+            break;
+        }
+    }
+    if (ec) {  // (the .new left behind tells the recovery to put the backups back)
+        if (had) {
+            std::string why;
+            if (CopyFileDurable(so.string() + ".bak", so, &why) && CopyFileDurable(id.string() + ".bak", id, &why))
+                fs::remove(code_dir / ".rebuild-journal", ec);
+        }
+        return false;
+    }
+    SyncDir(code_dir);
+    fs::remove(code_dir / ".rebuild-journal", ec);
+    return true;
+}
+
 }  // namespace
+
+bool RecoverRebuild(const fs::path& code_dir) {
+    std::error_code ec;
+    const fs::path journal = code_dir / ".rebuild-journal";
+    if (!fs::exists(journal, ec)) return true;
+    const FileLock lock(code_dir / ".lock", false);
+    if (!lock.held()) return false;  // (being replaced right now)
+    const fs::path so = code_dir / (std::string(kLibrary) + ".so"), id = code_dir / (std::string(kLibrary) + ".id");
+    std::string had;
+    std::ifstream(journal) >> had;
+    const bool cut = fs::exists(so.string() + ".new", ec) || fs::exists(id.string() + ".new", ec);
+    if (cut && had == "had") {
+        std::string error;
+        if (!CopyFileDurable(so.string() + ".bak", so, &error) || !CopyFileDurable(id.string() + ".bak", id, &error))
+            return false;
+    }
+    for (const fs::path& dst : {so, id}) {
+        if (cut && had != "had") fs::remove(dst, ec);
+        fs::remove(dst.string() + ".new", ec);
+    }
+    fs::remove(journal, ec);
+    return true;
+}
 
 int RemoveInterrupted(const fs::path& profiles) {
     int removed = 0;
@@ -43,7 +105,10 @@ int RemoveInterrupted(const fs::path& profiles) {
     std::vector<fs::path> gone;
     for (fs::directory_iterator it(profiles, ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = it->path().filename().string();
-        if (name.rfind(kPrefix, 0) != 0) continue;
+        if (name.rfind(kPrefix, 0) != 0) {
+            RecoverRebuild(it->path() / "code");
+            continue;
+        }
         const int pid = std::atoi(name.c_str() + std::strlen(kPrefix));
         if (pid > 0 && ::kill(pid, 0) != 0 && errno == ESRCH) gone.push_back(it->path());
     }
@@ -126,6 +191,8 @@ void Preparation::Run(const PrepareRequest& request) {
         if (!fs::is_directory(request.target_profile_dir, ec)) {
             return fail("target profile folder missing: " + request.target_profile_dir.string());
         }
+        if (!CheckGame(request, &error)) return fail(error);
+        if (!RecoverRebuild(code_dir)) return fail("an earlier replacement of the library could not be repaired");
         if (cancel_) return fail("cancelled");
 
         Stage(3, "Rebuilding native game code (this takes a while)");
@@ -133,25 +200,8 @@ void Preparation::Run(const PrepareRequest& request) {
 
         Stage(4, "Installing the rebuilt code");
         const fs::path built = staging / "work" / "recomp" / "linux";
-        fs::create_directories(code_dir, ec);
         error = CheckCodeLibrary(built / (std::string(kLibrary) + ".so"));
-        if (!error.empty()) return fail(error);
-        for (const char* ext : {".so", ".id"}) {
-            const fs::path dst = code_dir / (std::string(kLibrary) + ext);
-            const fs::path bak = code_dir / (std::string(kLibrary) + ext + ".bak");
-            if (fs::exists(dst, ec)) {
-                fs::copy_file(dst, bak, fs::copy_options::overwrite_existing, ec);
-                ec.clear();
-            }
-            const fs::path src = built / (std::string(kLibrary) + ext);
-            fs::rename(src, dst, ec);
-            if (ec) {
-                // cross-device fallback
-                ec.clear();
-                fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
-                if (ec) return fail("cannot install " + dst.string() + ": " + ec.message());
-            }
-        }
+        if (!error.empty() || !ReplaceLibrary(built, code_dir, &error)) return fail(error);
         fs::remove_all(staging / "work", ec);
         fs::remove(staging / kMarker, ec);
         fs::remove_all(staging, ec);
@@ -165,6 +215,7 @@ void Preparation::Run(const PrepareRequest& request) {
     const DumpFile game = Classify(request.game), update = Classify(request.update);
     error = PairProblem(game, update);
     if (!error.empty()) return fail(error);
+    if (!CheckGame(request, &error)) return fail(error);
     Stage(2, "Extracting game data and applying the update");
     // (into the new staging folder only: PrepareGameFolder overwrites and removes files in its target)
     if (!mh4n::fs::dump::PrepareGameFolder(game.path.string(), update.path.string(), (staging / "game").string(),
@@ -204,6 +255,14 @@ void Preparation::Run(const PrepareRequest& request) {
     std::lock_guard lock(mutex_);
     status_.profile_id = id;
     status_.state = PrepareState::Done;
+}
+
+// Version and region, before anything is extracted or compiled. A missing checker refuses too.
+bool Preparation::CheckGame(const PrepareRequest& request, std::string* error) {
+    std::vector<std::string> args = {request.python, "-u", (request.tools / "check_game.py").string(), "--dump",
+                                     Classify(request.update).path.string()};
+    if (!request.rebuild_only) args.insert(args.end(), {"--base", Classify(request.game).path.string()});
+    return RunProcess(args, cancel_, [this](const std::string& l) { Line(l); }, {}, error);
 }
 
 bool Preparation::Recompile(const PrepareRequest& request, const fs::path& out, std::string* error) {

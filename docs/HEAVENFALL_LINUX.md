@@ -1,40 +1,46 @@
 # Heavenfall on the native Linux runtime
 
-## recomp.json support
-`mh4n/tools` carries the implementation of Heavenfall-Ports-recomp (commit d1bb242, GPL-3.0), merged three ways
-over 4u-native 1.2.1 (498d508) with the Linux changes kept. The two conflicts were in `build_game.py`.
-
-- `code_mods.load_manifest`: formats 1 and 2; title, code SHA-1, ranges inside the exheader's extension, entry
-  alignment and mode; packs: path inside `romfs/`, SHA-1, whole pages in the heap, no overlap.
-- `analysis.py`, `recompile.py`: the extension and each pack are recompiled at their own addresses.
-- The library exports `rc_ext_*` (already checked by the runtime) and `rc_pack_*`, checked before the game runs by
-  `native/src/services/fs/pack_check.cpp` (taken from the same commit).
-- `recomp/objcache.py`, `units.py`: compiled objects are reused by content, compiler and flags.
-
-Not taken: the fork's Android and Windows builder scripts and its other runtime changes (fault map, HD texture
-recut, screen and HUD work, scheduler and memory changes). Whether v0.5.0 needs any of those to play correctly is
-unknown until it is run with game files.
+## Source of the runtime changes
+`mh4n/` carries the diff of Heavenfall-Ports-recomp (d1bb242, GPL-3.0) since 4u-native 1.2.1 (498d508), applied
+three-way with the Linux changes kept: recomp.json (formats 1 and 2), pack checks, object cache, fault map, HD texture
+recut, screen and HUD work, scheduler and memory changes. The only conflicts were in `build_game.py`. Also taken:
+`app_native/pc/zigcc.c` (a tool test compares against it) and `heavenfall/c/app_groups.h` with its licence
+(`mh4n/port/src/hooks.cpp` includes it). The fork's other Android, Windows and app-side changes were not taken.
+The runtime diff was compiled and tested, not reviewed line by line.
 
 ## Flow (`app_native/linux/core/heavenfall_install.cpp`)
-Source (newest `vX.Y.Z` tag) -> zstandard check -> `python3 -m core --port` into staging -> `build_game.py --linux`
-against the staged mod -> the library is loaded and checked -> mod and `current.ini` switched.
+Source (newest `vX.Y.Z` tag) -> `check_game.py --heavenfall` -> Python environment -> `python3 -m core --port` into
+staging -> `build_game.py --linux` against the staged mod -> library loaded and checked -> activation.
 
-- The game's own library in `<profile>/code/` is never replaced. Heavenfall's is in `<profile>/heavenfall/builds/`.
-- Nothing is rebuilt at launch. A rebuild happens when the release, options, dumps, recompiler or other code mods
-  change. The object cache (`$XDG_CACHE_HOME/.../objects`) limits it to changed units; how many units a real
-  Heavenfall build shares with the unmodded game has not been measured.
-- A failure before activation changes nothing. A failure during it restores the previous mod.
-- Launch loads the mod only if the mod's code, exheader, recomp.json and the library match what was verified.
-- A hand-copied HeavenfallBeta (no marker file) is not touched automatically. "Update Heavenfall" moves it to
-  `_HeavenfallBeta.user-backup` and installs over it.
-- Offline: the installed release is used.
+## Compatibility
+USA v1.3.0 and EUR v1.1.0 updates only, identified by the SHA-1 of the decompressed code.bin (config/versions.json);
+the base game must be of the same region. Anything else stops before the mod is made or compiled.
 
-## Heavenfall menu
-The launcher has a Heavenfall page. It opens after the first installation. Options are saved once a build with them
-is installed; changed options rebuild the Heavenfall library.
+## Python environment
+`$XDG_DATA_HOME/mh4u-linux-unofficial/python-env`, made with `python -m venv` (Python 3.10+). zstandard and numpy are
+installed at the release's pinned versions, or the ranges of its pyproject.toml if a pin cannot be installed. An
+unfinished environment, or one of an upgraded Python, is made again. The system Python is not changed. If no
+environment can be made, the system Python is used only if it already has both packages. To reset: delete the folder.
+Debian and Ubuntu need the `python3-venv` package. The first run needs the internet.
+
+## Activation and recovery
+- Libraries go to a new folder under `<profile>/heavenfall/builds/`; the one in use is not removed before the new
+  one is active. The game's own library in `<profile>/code/` is never touched.
+- `activation.ini` is a journal written before the first live change; writing `current.ini` is the commit. After a
+  crash or failed write, the next start or installation finishes or undoes it.
+- A failed `load_order.txt` backup, copy or symlink stops the installation.
+- One installation per profile at a time (`heavenfall/.lock`).
+
+## When it is rebuilt
+The release, options, dumps, recompiler or any code file of another code mod changes: `code.{bin,ips,bps}` (in the
+mod folder or `exefs/`), `exheader.bin`, `recomp.json`, or their load order. Launch loads Heavenfall only if all
+of that and the library still match; otherwise the game's own library is used. Data-only mods do not count.
+
+Installations made by an earlier launcher build count as outdated and are rebuilt.
+
+A hand-copied HeavenfallBeta (no marker file) is not touched automatically; "Update Heavenfall" moves it to
+`_HeavenfallBeta.user-backup`. Offline, the installed release is used.
 
 ## Not verified
-No game dumps, GPU or controller were available: the real Heavenfall CLI run, the compile of a real modded game and
-gameplay are untested. `heavenfall_install_test` uses stand-ins for the CLI and `build_game.py`. The runtime change
-(`pack_check.cpp`) was built on Linux only, not for Android or Windows. The fork's tests of its Android builder
-were not taken over.
+No game dumps, GPU or controller: the real Heavenfall CLI run, a real modded compile and gameplay are untested.
+`heavenfall_install_test` uses stand-ins for the CLI, `check_game.py` and `build_game.py`.

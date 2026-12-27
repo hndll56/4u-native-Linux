@@ -9,6 +9,10 @@
 #include "onescreen.h"
 #include "swkbd_bridge.h"
 #include "gather.h"  // (gather everything in one press, 1.0.1)
+#include "hud_face.h"  // (where Heavenfall's HUD draws the target face, and the HUD size it was made with)
+#include "../../../heavenfall/c/app_groups.h"  // heavenfall: the HUD objects its mod leaves to the app (B900)
+#include "viewport_region.h"  // (where a 3D view framed by the HUD goes in the wide picture)
+#include "yield_table.h"  // heavenfall: the app's settings that yield to Heavenfall's code mod
 #include "online.h"  // (MHGU's online options: the monsters' health by the hunters, 1.0.3)
 
 #include <algorithm>
@@ -183,10 +187,9 @@ struct Options {
                                // saves its pass at a high internal resolution, where it matters less)
     float fov = 1.0f;       // fov / MH4U_FOV: the top screen's cameras' vertical field of view times
                             // this, 0.5 to 2 (GetProjMatrix; the MHGU port's Field of view)
-    u32 kick_button = 0;    // kick / MH4U_KICK: 3DS button that kicks (the game's pad bits)
     u32 target_button = 0;  // target / MH4U_TARGET: 3DS button for the target camera panel
     u32 skip_button = 0x800;  // skip / MH4U_SKIP: 3DS button that taps the touch screen's Skip
-                              // once a quest is complete (ZR unless set: the kick does nothing then)
+                              // once a quest is complete (ZR unless set)
     u32 skip_end_buttons = 0x400 | 0x800;  // skip_end / MH4U_SKIP_END: buttons held together to end
                                            // the wait after a quest (ZL+ZR), with everyone's say-so online
     float skip_end_hold = 1.0f;  // skip_end_hold / MH4U_SKIP_END_HOLD: seconds they are held
@@ -227,9 +230,10 @@ struct Options {
     // rewards_send_all: choosing "Send to Item Box" on the quest's rewards screen sends every reward that fits at once
     // (Alfonso's idea, S43; QolRewardsSendAll below), off unless set
     bool rewards_send_all = false;
-    // supply_box_wait (tests, 1.0.2): the supply box keeps the game's wait between items (SupplyBoxStep below: without
-    // it, always, each item can be followed by the next at once); off unless set, and live
-    bool supply_box_wait = false;
+    // supply_box_wait (1.0.2): the supply box keeps the game's wait between items (SupplyBoxStep below: without it,
+    // always, each item can be followed by the next at once); on: Heavenfall's No Supply Box Delay decides (the app
+    // works only with Heavenfall: its own cut is off), and live
+    bool supply_box_wait = true;
     // dlc_flags (1.0.1): with the game's DLC installed, the save's DLC flag set so that the game uses it in every save
     // (DlcFlagsStep below), on unless "off"; read at the start
     bool dlc_flags = true;
@@ -376,7 +380,11 @@ float ParseAspect(const std::string& v) {
     return std::max(0.0f, std::strtof(v.c_str(), nullptr));
 }
 
-void Set(Options& o, const std::string& key, const std::string& value) {
+void Set(Options& o, const std::string& key, const std::string& player_value) {
+    // BEGIN heavenfall: while Heavenfall's code mod is on, the app's settings it also has take their neutral value (the
+    // player's stay in mh4u.ini; yield_table.h)
+    const std::string value = Port::Yield::Apply(key, player_value);
+    // END heavenfall
     if (key == "fps") {
         o.fps_cap = std::max(0.0f, std::strtof(value.c_str(), nullptr));
     } else if (key == "pace") {
@@ -418,7 +426,8 @@ void Set(Options& o, const std::string& key, const std::string& value) {
     } else if (key == "trace_panels") {
         o.trace_panels = IsOn(value);
     } else if (key == "kick") {
-        o.kick_button = PadBit(value);
+        // (the app's own kick is gone: the kick is Heavenfall's, SELECT by the game's option START; an older mh4u.ini's
+        // key does nothing)
     } else if (key == "target") {
         o.target_button = PadBit(value);
     } else if (key == "skip") {
@@ -569,7 +578,6 @@ Options LoadOptions(std::vector<std::string>& log) {
         {"MH4U_WIDE_RENDER", "wide_render"},
         {"MH4U_TRACE_FRAMES", "trace_frames"},
         {"MH4U_TRACE_PANELS", "trace_panels"},
-        {"MH4U_KICK", "kick"},
         {"MH4U_TARGET", "target"},
         {"MH4U_SKIP", "skip"},
         {"MH4U_SKIP_END", "skip_end"},
@@ -619,6 +627,16 @@ Options LoadOptions(std::vector<std::string>& log) {
             Set(o, key, value);
         }
     }
+    // BEGIN heavenfall: Heavenfall's code mod is on: its settings are the ones that count. Every setting of the table that
+    // the app also has is set to its neutral value, even one mh4u.ini does not have (the weapon tree is on unless said)
+    if (Port::Yield::On()) {
+        for (const Port::Yield::Entry& e : Port::Yield::kTable) Set(o, e.key, e.neutral);
+        log.push_back("Heavenfall's code mod is on: the app's settings it also has (HUD size, damage numbers, monsters on the map, "
+                      "weapon tree, hold to gather, gather everything, send all, flexible cancel, sharpen cancel, rewards "
+                      "without limit, skip the quest's end, field of view, skip scenes, eat and drink faster, Caravan quests in the hall, "
+                      "the monsters' health) do not act");
+    }
+    // END heavenfall
     if (Gather::On()) log.push_back("gather everything in one press: on");
     Online::Describe(log);
     return o;
@@ -1094,19 +1112,15 @@ bool FullMenuOnTop(RCtx* ctx) {
     return false;
 }
 
-/// The rows each viewport with a region of its owner's was last given here, so that the region
-/// is moved once and not again on every call.
-struct OwnerRegion {
-    u32 viewport, y0, y1;
-};
-std::vector<OwnerRegion> owner_regions;
+/// The regions its owners set that were moved (viewport_region.h): the same region is not moved again on every call.
+ViewportRegion::Moved owner_regions;
 
 /// sCamera::Viewport::updateRegion(this): top-screen viewports drawn into the scene target.
 /// The regions updateRegion computes from the 400 rows (modes 0 and 2..9, every call) are
 /// scaled to the wider target. A region its owner set (mode 1, >= 10), such as the weapon
 /// preview at the smithy, stays as it is between calls; it frames a 3D view inside a HUD box,
 /// and the HUD is centred in the wider picture, so it moves by half the extra rows, once (a
-/// region over the whole 400 rows is widened instead).
+/// region over the whole 400 rows is widened instead). Which way it moves is viewport_region.h's.
 void UpdateRegion(RCtx* ctx, RFunc original) {
     const u32 viewport = ctx->r[0];
     original(ctx);
@@ -1132,7 +1146,10 @@ void UpdateRegion(RCtx* ctx, RFunc original) {
                     rd32(ctx, viewport + VIEWPORT_Y1));
         }
         const u32 cam = mode == 0 ? rd32(ctx, SCAMERA_INSTANCE) : 0;
-        if (cam != 0 && viewport == cam + SCAMERA_VIEWPORTS && rd32(ctx, viewport + VIEWPORT_Y0) == 0 &&
+        // (heavenfall, B900: not with Heavenfall's mod, which spreads the menus over the whole picture and grows their
+        // ground: they are drawn in this viewport too, and the 400 rows would cut them. The preview is a view of its own
+        // there, which viewport_region.h keeps in its frame from the main view's whole rows, B171)
+        if (cam != 0 && !Port::Yield::On() && viewport == cam + SCAMERA_VIEWPORTS && rd32(ctx, viewport + VIEWPORT_Y0) == 0 &&
             rd32(ctx, viewport + VIEWPORT_Y1) == TOP_ROWS && FullMenuOnTop(ctx)) {
             static bool told = false;  // (the main viewport under a shop's list: the console's 400 rows, centred)
             if (!told) {
@@ -1156,32 +1173,11 @@ void UpdateRegion(RCtx* ctx, RFunc original) {
     if (mode == 0xa) {
         return; // setupDraw puts its own rectangle in (a tunable makes it W rows)
     }
-    const u32 y0 = rd32(ctx, viewport + VIEWPORT_Y0);
-    const u32 y1 = rd32(ctx, viewport + VIEWPORT_Y1);
-    auto it = std::find_if(owner_regions.begin(), owner_regions.end(),
-                           [viewport](const OwnerRegion& r) { return r.viewport == viewport; });
-    if (it != owner_regions.end() && it->y0 == y0 && it->y1 == y1) {
-        return; // moved already
-    }
-    if (y0 > y1 || y1 > TOP_ROWS) {
-        return; // not a region of the native 400 rows
-    }
-    const bool whole = y0 == 0 && y1 == TOP_ROWS;
-    const u32 shift = (rows - TOP_ROWS) / 2;
-    const u32 new_y0 = whole ? 0 : y0 + shift;
-    const u32 new_y1 = whole ? rows : y1 + shift;
-    wr32(ctx, viewport + VIEWPORT_Y0, new_y0);
-    wr32(ctx, viewport + VIEWPORT_Y1, new_y1);
-    if (static int told = 0; told < 40) {  // (which regions of their owners a wider picture moves: the smithy's preview...)
-        ++told;
-        LogInfo("wide render: viewport {:08x} (mode {}) its owner's region x {}..{} rows {}..{} -> rows {}..{}", viewport,
-                mode, rd32(ctx, viewport + VIEWPORT_Y0 - 4), rd32(ctx, viewport + VIEWPORT_Y1 - 4), y0, y1, new_y0, new_y1);
-    }
-    if (it == owner_regions.end()) {
-        owner_regions.push_back({viewport, new_y0, new_y1});
-    } else {
-        it->y0 = new_y0;
-        it->y1 = new_y1;
+    ViewportRegion::Rows moved{};
+    if (owner_regions.Place(viewport, rd32(ctx, viewport + VIEWPORT_CAMERA), mode, rows,
+                            {rd32(ctx, viewport + VIEWPORT_Y0), rd32(ctx, viewport + VIEWPORT_Y1)}, moved)) {
+        wr32(ctx, viewport + VIEWPORT_Y0, moved.y0);
+        wr32(ctx, viewport + VIEWPORT_Y1, moved.y1);
     }
 }
 
@@ -1247,7 +1243,7 @@ constexpr u32 LAYOUT_TOUCH_SCREEN = 7;          //   (7 the touch screen's: view
 //            moved in the layout editor, the map left the hunter's arrow, the monsters and the ivy (ui293a06_l_tsuta)
 //            behind (4u-native #65, an expedition). 4273292C, once in this part, is ui222_point, the expedition's
 //            points log at the left: it stays where the game puts it
-//   target   the target camera on the top screen (the single-screen mod's, 42A3E03D)
+//   target   the target camera on the top screen (the single-screen mod's, 42A3E03D), and Heavenfall's lock mark over its face (FEF62AB1)
 //   items    the item bar: the item selection (1833E2C8), its name (3C598C15), the selected item's count (D329C787,
 //            drawn while the item has one: found on the phone with trace_layout, the box from the screenshots) and,
 //            with a bow or a bowgun, the coating or the ammo above it (18AFCC8C)
@@ -1266,6 +1262,17 @@ constexpr int HUD_CLOCK = 0, HUD_BARS = 1, HUD_SHARPNESS = 2, HUD_PARTY = 3, HUD
 // -1 the left side, 1 the right (hud_edges), 0 where the game puts it in its 400 pixels: the map and the target camera,
 // as before they were parts (at the right edge they would be under the touch controls' right thumb)
 constexpr int HUD_SIDE[HUD_PART_COUNT] = {-1, -1, -1, -1, 0, 0, 1};
+// The HUD size of the mod that draws the target camera's face (NoteTargetFace tells it from where the face is drawn), 0 until
+// a face has been drawn. The face and its lock mark are one part, at one side (HudFace::FaceSide: B202 gave the face the item
+// bar's side and left the mark in the 400, B285)
+float mod_hud_size = 0.0f;
+// heavenfall: the HUD size of Heavenfall's installed variant (SetModHudSize, at the game's start; 0: the game's own), which
+// mod_hud_size starts from, so the item bar's touch zone fits a smaller bar before any target face is drawn
+float mod_hud_size_installed = 0.0f;
+/// The side of a wider picture the part keeps to (HUD_SIDE; the target part: HudFace::FaceSide).
+int HudSide(int part) {
+    return part == HUD_TARGET ? HudFace::FaceSide(mod_hud_size) : HUD_SIDE[part];
+}
 struct HudObject {
     u32 hash;
     int part;
@@ -1288,7 +1295,10 @@ constexpr HudObject HUD_OBJECTS[] = {
     {0x174E41A5, HUD_PARTY, 0, 0, 0, 0},
     {0x892AD406, HUD_PARTY, 0, 0, 0, 0},
     {0, HUD_MAP, 300, 44, 366, 120},  // (the area objects: MapObjectHashes)
-    {0x42A3E03D, HUD_TARGET, 361, 13, 388, 38},
+    {HudFace::PANEL00, HUD_TARGET, 361, 13, 388, 38},  // (where the old single-screen mod drew it: the mod's face is boxed by NoteTargetFace)
+    // the mod's lock mark over its face (ui601_target00, at the face's place: target_face.c): in the part, so it goes with
+    // the face (the player's offset, size and Hide, the side) and not left behind in the 400 (B285); no box of its own
+    {HudFace::TARGET00, HUD_TARGET, 0, 0, 0, 0},
     {0x1833E2C8, HUD_ITEMS, 296, 193, 347, 224},
     {0x3C598C15, HUD_ITEMS, 273, 223, 377, 238},
     {0x18AFCC8C, HUD_ITEMS, 269, 179, 389, 192},
@@ -1321,6 +1331,17 @@ constexpr HudObject HUD_OBJECTS[] = {
 constexpr int HUD_OBJECT_COUNT = static_cast<int>(std::size(HUD_OBJECTS));
 constexpr int HUD_MAP_AREA = 15;  // (HUD_OBJECTS' index of the area objects)
 constexpr int HUD_MAP_WHOLE = HUD_OBJECT_COUNT - 1;  // (and of the whole map's)
+constexpr bool TargetGroupsAreTargetObjects() {
+    for (const unsigned group : HudFace::TARGET_GROUPS) {
+        bool found = false;
+        for (const HudObject& o : HUD_OBJECTS) {
+            found = found || (o.hash == group && o.part == HUD_TARGET);
+        }
+        if (!found) return false;
+    }
+    return true;
+}
+static_assert(TargetGroupsAreTargetObjects(), "hud_face.h's TARGET_GROUPS are the target part's objects (B285)");
 static_assert(HUD_OBJECTS[HUD_MAP_AREA].hash == 0 && HUD_OBJECTS[HUD_MAP_AREA].part == HUD_MAP);
 static_assert(HUD_OBJECTS[HUD_MAP_WHOLE].hash == 0 && HUD_OBJECTS[HUD_MAP_WHOLE].part == HUD_MAP);
 
@@ -1331,6 +1352,11 @@ static_assert(HUD_OBJECTS[HUD_MAP_WHOLE].hash == 0 && HUD_OBJECTS[HUD_MAP_WHOLE]
 // projection of the object's copy of the pass's constants (OneScreen::ScaleObject, as the single-screen menus'), so what
 // the game's code places inside the part (the map's icons, a weapon's gauge, the counts) follows with no patch.
 constexpr float HUD_ANCHOR[HUD_PART_COUNT][2] = {{0, 0}, {0, 0}, {0, 0}, {0, 0}, {400, 0}, {400, 0}, {400, 240}};
+// The parts whose static boxes (HUD_OBJECTS: the game's own HUD, measured at the size 1) Heavenfall's HUD size (the mod's
+// hud_scale: its layouts shrink towards the same corners, core/interface/hud/build.py HUD_LAYOUTS) draws smaller. Not the
+// map (the code places it with its own translation, which this does not know) nor the target camera (its box is where
+// the object is drawn, NoteTargetFace).
+constexpr bool HUD_MOD_SCALED[HUD_PART_COUNT] = {true, true, true, true, false, false, true};
 // The game's other HUD in a quest, with hud_size alone, each toward its own anchor (their layouts' boxes, USA v1.3.0,
 // eng/data/core_quest.arc and core_common.arc): the grab, fishing and mounting bars (ui204: bottom middle; its Frenzy at
 // the names, top left), the "Quest Complete" stamp (ui207: the middle), the yes / no windows (ui220, ui221: the middle),
@@ -1351,7 +1377,7 @@ constexpr HudGroup HUD_GROUPS[] = {
 };
 
 /// The layout's name hash: the CRC-32 of the name without its final inversion (makeNameKey 0x005ed628).
-u32 LayoutNameHash(std::string_view name) {
+constexpr u32 LayoutNameHash(std::string_view name) {
     u32 crc = 0xFFFFFFFF;
     for (const char c : name) {
         crc ^= static_cast<u8>(c);
@@ -1361,6 +1387,26 @@ u32 LayoutNameHash(std::string_view name) {
     }
     return crc;
 }
+
+// BEGIN heavenfall (B900): Heavenfall's mod places the menus on the wider picture and leaves these objects to the app. Both
+// sides keep one list, exported with the mod's C (heavenfall/c/app_groups.h): an object here and not there would be moved
+// twice, one there and not here by nobody
+constexpr bool HudObjectsAreTheModsList() {
+#define HF_APP_GROUP_HASH(name) LayoutNameHash(name),
+    constexpr u32 listed[] = {HF_APP_GROUPS(HF_APP_GROUP_HASH)};
+#undef HF_APP_GROUP_HASH
+    int named = 0;
+    for (const HudObject& o : HUD_OBJECTS) {
+        if (o.hash == 0) continue;  // (the maps' objects, by pattern)
+        ++named;
+        bool found = false;
+        for (const u32 hash : listed) found = found || hash == o.hash;
+        if (!found) return false;
+    }
+    return named == static_cast<int>(std::size(listed));
+}
+static_assert(HudObjectsAreTheModsList(), "HUD_OBJECTS and heavenfall/c/app_groups.h name the same objects (B900)");
+// END heavenfall
 
 /// The hashes of every area map's objects (sorted): ui<270-302>a<00-12>_l_ and the layers the code image names (area,
 /// area_1 .. area_6, icon, map1, map2, yaji, koware, suuji) and tsuta (the ivy), and the areas' objects named without
@@ -1480,6 +1526,24 @@ float PictureRows() {
     return WideRows() ? static_cast<float>(WideRows()) : static_cast<float>(TOP_ROWS);
 }
 
+// BEGIN heavenfall
+/// The part of that picture the frontend shows, in the same pixels (SetShownWidth).
+float ShownRows() {
+    const float fraction = shown_width.load(std::memory_order_relaxed);
+    return PictureRows() * (fraction > 0.0f && fraction < 1.0f ? fraction : 1.0f);
+}
+
+/// Whether Heavenfall's mod holds the object under the bowgun's scope (its scope_ammo.c, B900): one of the three groups the
+/// game moves there ("Reload", the siege mode's rounds, the loaded bullets), with a second translate, which is 0 elsewhere.
+bool UnderTheScope(RCtx* ctx, u32 object, u32 hash) {
+    constexpr u32 GROUP_SECOND_X = 0x34;
+    constexpr u32 SCOPE_GROUPS[] = {0x506257B6u /* ui202_reload */, 0x4C5C38E3u /* ui202_tamakazu30 */,
+                                    0xFBC91CF3u /* ui202_b_tama */};
+    return std::find(std::begin(SCOPE_GROUPS), std::end(SCOPE_GROUPS), hash) != std::end(SCOPE_GROUPS) &&
+           ReadF32(ctx, object + GROUP_SECOND_X) != 0.0f;
+}
+// END heavenfall
+
 /// A top-screen object drawn at `scale` about `anchor` (the 400x240 screen's pixels at the game's place) moved by (dx,
 /// dy), as the object itself is: the copy of the pass's constants that does it (OneScreen::ScaleObject).
 void ScaleAbout(RCtx* ctx, u32 object, u32 draw, float scale, const float* anchor, float dx, float dy) {
@@ -1496,6 +1560,7 @@ bool WatchingQuestMap();                         // the quest's touch panels (be
 bool WatchingQuestItems();
 void NoteTouchScreenObject(float x, float y);
 void NoteHudObject(int object);                  // the game's state (below)
+void NoteTargetFace(int object, float x, float y);  // (where the target camera's copy is drawn: the target part's box)
 float TouchMapShift();
 
 /// 0x00ae65a4(object, cDraw): uploads a layout object's translation and colour.
@@ -1549,8 +1614,16 @@ void LayoutObjectConstants(RCtx* ctx, RFunc original) {
     // the part at its side's edge of a wider picture, and where the player put it (pixels right and down; layout x
     // grows to the left, y up)
     const int part = map_icon ? HUD_MAP : HUD_OBJECTS[object_index].part;
-    const float dx = HUD_SIDE[part] * (rows != 0 ? (static_cast<float>(rows) - TOP_ROWS) / 2.0f : 0.0f) +
-                     options.hud_dx[part] - (part == HUD_MAP ? TouchMapShift() : 0.0f);
+    if (part == HUD_TARGET) {
+        // the group's translation as the game uploaded it, before the hooks' own move below: the mod puts the
+        // face where it wants (hud_face.h), not where the static box was measured
+        NoteTargetFace(object_index, ReadF32(ctx, constants), ReadF32(ctx, constants + 4));
+    }
+    // (heavenfall, B900: in the scope the mod keeps the bowgun's rounds under the crosshair, taking back the way to the
+    // edge of the picture shown: that whole way is given here, whatever the HUD's edges and its anchor say)
+    const float edge = Port::Yield::On() && UnderTheScope(ctx, object, hash) ? ShownRows() : static_cast<float>(rows);
+    const float dx = HudFace::EdgeMove(HudSide(part), edge) + options.hud_dx[part] -
+                     (part == HUD_MAP ? TouchMapShift() : 0.0f);
     const float dy = options.hud_dy[part];
     if (dx != 0 || dy != 0) {
         WriteF32(ctx, constants, ReadF32(ctx, constants) - dx);
@@ -1608,7 +1681,6 @@ constexpr u32 PANEL_ID = 0xce;        // u16: id of the panel touched
 constexpr u32 SMHPAD_INJECTED = 0x3f0;   // u32: gameplay action bits set by panels
 constexpr u32 SMHPAD_INJECTED_MENU = 0x3f4;
 constexpr u32 SPAD_HELD = 0x2c + 0x60;   // u32: buttons held, as sPad::processInput encodes them
-constexpr u32 ACTION_KICK = 0x0001;      // the action no button produces: panel 7, the kick
 u32 last_panel_touch = 0xFFFFFFFF;
 // The target camera panel (panel type 13). Each frame the quest HUD's target driver
 // (0x00b94804) runs the panel's taps through 0x00b8d024, which also takes a request byte
@@ -1780,8 +1852,6 @@ void PanelIsTapped(RCtx* ctx, RFunc original) {
 }
 
 /// sMhPad::update(this): turns pad state and the panels' injected bits into actions.
-/// The kick button injects the kick for the next update, like the touch panel does (the
-/// button keeps its own action too, so pick one the game doesn't use).
 std::atomic<u32> host_triggers{0};  // SetHostTriggers: ZL 0x400 and ZR 0x800, as the held word has them
 
 void ItemBarHold(RCtx* ctx);  // (the item bar by touch, below)
@@ -1802,9 +1872,6 @@ void MhPadUpdate(RCtx* ctx, RFunc original) {
     PACE_MARK(kPadRead, rd32(ctx, pad + SPAD_HELD));  // (the pacing trace: the frame that reads a press)
     // (the app's ZL and ZR too: the game has them only through the Circle Pad Pro, with its option on)
     const u32 held = rd32(ctx, pad + SPAD_HELD) | host_triggers.load(std::memory_order_relaxed);
-    if (options.kick_button && (held & options.kick_button)) {
-        wr32(ctx, pad + SMHPAD_INJECTED, rd32(ctx, pad + SMHPAD_INJECTED) | ACTION_KICK);
-    }
     if (options.target_button) {
         // a press, not a hold: one request per press, as one tap
         const u32 now = held & options.target_button;
@@ -2669,6 +2736,40 @@ constexpr u64 ITEM_BAR_FRAMES = HUD_PART_FRAMES;
 void NoteHudObject(int object) {
     hud_object_drawn_at[object] = frames;
     hud_drawn_at[HUD_OBJECTS[object].part] = frames;
+}
+
+// Where the mod draws the target camera's face, the box of its object where the game draws it (the 400x240 pixels, the
+// last frame it was drawn; HUD_OBJECTS' is where it was measured once, which the mod's HUD size and its code moved), and
+// the HUD size the mod has, told by that place (hud_face.h; 0 not known yet, then the boxes are the game's own).
+float hud_object_box[HUD_OBJECT_COUNT][4] = {};
+bool hud_object_box_set[HUD_OBJECT_COUNT] = {};
+
+void NoteTargetFace(int object, float x, float y) {
+    const float f = HudFace::ModScale(x, y);
+    if (f == 0.0f) {
+        return;  // (not the mod's face: the static box stays)
+    }
+    // (the pixels' box the state's code adds one to: HUD_OBJECTS' boxes name their last pixel)
+    const HudFace::Box b = HudFace::FaceBox(x, y, f);
+    hud_object_box[object][0] = b.x0, hud_object_box[object][1] = b.y0;
+    hud_object_box[object][2] = b.x1 - 1.0f, hud_object_box[object][3] = b.y1 - 1.0f;
+    hud_object_box_set[object] = true;
+    mod_hud_size = f;
+}
+
+/// HUD_OBJECTS' object `i`'s box (the 400x240 pixels, last pixel included) where it is drawn: the box seen where the
+/// game draws it (the target's), else the static one, as Heavenfall's HUD size draws it once the mod's size is known.
+void ObjectBox(int i, float out[4]) {
+    if (hud_object_box_set[i]) {
+        std::copy_n(hud_object_box[i], 4, out);
+        return;
+    }
+    const HudObject& o = HUD_OBJECTS[i];
+    HudFace::Box b = {o.x0, o.y0, o.x1 + 1.0f, o.y1 + 1.0f};
+    if (HUD_MOD_SCALED[o.part] && mod_hud_size != 0.0f) {
+        b = HudFace::ScaledToward(b, HUD_ANCHOR[o.part][0], HUD_ANCHOR[o.part][1], mod_hud_size);
+    }
+    out[0] = b.x0, out[1] = b.y0, out[2] = b.x1 - 1.0f, out[3] = b.y1 - 1.0f;
 }
 
 /// The map's box (HUD_OBJECTS' boxes of its objects drawn in the last frames, or its first object's) at the game's place.
@@ -3604,6 +3705,10 @@ void UpdateGameState(RCtx* ctx) {
     GameState s;
     bool quest_rewards = false;
     s.frame = rd32(ctx, FRAMES_SUBMITTED);
+    {  // BEGIN heavenfall: B236, the game's Options > START (FUN_002b02fc: the settings bytes at sGameControl + 0x64)
+        const u32 control = rd32(ctx, GAME_CONTROL);
+        if (HeapPointer(control)) s.start_option = rd8(ctx, control + 0x64 + 0x11);
+    }  // END heavenfall
     const u32 areas = rd32(ctx, SAREA_INSTANCE);
     const u32 count = HeapPointer(areas) ? rd32(ctx, areas + AREA_COUNT) : 0;
     const u32 top = count >= 1 && count <= 8 ? rd32(ctx, areas + AREA_TABLE + 4 * (count - 1)) : 0;
@@ -3702,7 +3807,7 @@ void UpdateGameState(RCtx* ctx) {
     const float width = WideRows() ? static_cast<float>(WideRows()) : static_cast<float>(TOP_ROWS);
     s.top_width = static_cast<int>(width);
     for (int k = 0; k < HUD_PART_COUNT; ++k) {
-        // its box: its objects' drawn in the last frames, or its first object's
+        // its box: its objects' drawn in the last frames, or its first object's (ObjectBox)
         float box[4] = {1e9f, 1e9f, -1e9f, -1e9f};
         int first = -1;
         for (int i = 0; i < HUD_OBJECT_COUNT; ++i) {
@@ -3714,13 +3819,14 @@ void UpdateGameState(RCtx* ctx) {
                 first = i;
             }
             if (hud_object_drawn_at[i] != 0 && frames - hud_object_drawn_at[i] <= HUD_PART_FRAMES) {
-                box[0] = std::min(box[0], o.x0), box[1] = std::min(box[1], o.y0);
-                box[2] = std::max(box[2], o.x1), box[3] = std::max(box[3], o.y1);
+                float b[4];
+                ObjectBox(i, b);
+                box[0] = std::min(box[0], b[0]), box[1] = std::min(box[1], b[1]);
+                box[2] = std::max(box[2], b[2]), box[3] = std::max(box[3], b[3]);
             }
         }
         if (box[2] < box[0] && first >= 0) {
-            const HudObject& o = HUD_OBJECTS[first];
-            box[0] = o.x0, box[1] = o.y0, box[2] = o.x1, box[3] = o.y1;
+            ObjectBox(first, box);
         }
         GameState::HudPart& out = s.hud[k];
         out.shown = hud_drawn_at[k] != 0 && frames - hud_drawn_at[k] <= HUD_PART_FRAMES ? 1 : 0;
@@ -3730,8 +3836,8 @@ void UpdateGameState(RCtx* ctx) {
         // (the hooks' own move of it: the boxes were measured where the game draws the parts, its own translation
         // included, as the area map's, which the game places with one: -272, -16 on the expedition)
         const u32 rows = EdgeRows();
-        const float tx = -(HUD_SIDE[k] * (rows != 0 ? (static_cast<float>(rows) - TOP_ROWS) / 2.0f : 0.0f) +
-                           options.hud_dx[k] - (k == HUD_MAP ? TouchMapShift() : 0.0f));
+        const float tx = -(HudFace::EdgeMove(HudSide(k), static_cast<float>(rows)) + options.hud_dx[k] -
+                           (k == HUD_MAP ? TouchMapShift() : 0.0f));
         const float ty = -options.hud_dy[k];
         const float dx = (width - TOP_ROWS) / 2.0f - tx, dy = -ty;
         // (1.0.2) at its size, toward its anchor (which moves with it); hidden, not shown (no item bar to tap, no
@@ -3758,7 +3864,12 @@ void UpdateGameState(RCtx* ctx) {
         const float dx = (width - TOP_ROWS) / 2.0f + HUD_SIDE[HUD_ITEMS] *
                          (rows != 0 ? (static_cast<float>(rows) - TOP_ROWS) / 2.0f : 0.0f) + options.hud_dx[HUD_ITEMS];
         const float dy = options.hud_dy[HUD_ITEMS];
-        constexpr float X0 = 273, Y0 = 193, X1 = 378, Y1 = 239;  // (HUD_OBJECTS' selection and name)
+        // (HUD_OBJECTS' selection and name, at Heavenfall's HUD size once it is known)
+        HudFace::Box bar_art = {273, 193, 378, 239};
+        if (mod_hud_size != 0.0f) {
+            bar_art = HudFace::ScaledToward(bar_art, HUD_ANCHOR[HUD_ITEMS][0], HUD_ANCHOR[HUD_ITEMS][1], mod_hud_size);
+        }
+        const float X0 = bar_art.x0, Y0 = bar_art.y0, X1 = bar_art.x1, Y1 = bar_art.y1;
         // (1.0.2: at the bar's size, toward its corner)
         const float k = bar.scale, ax = HUD_ANCHOR[HUD_ITEMS][0] + dx, ay = HUD_ANCHOR[HUD_ITEMS][1] + dy;
         s.item_bar_shown = 1;
@@ -4365,6 +4476,20 @@ void CameraTurnByInput(RCtx* ctx, RFunc original) {
     ctx->r[0] = r0;
 }
 
+// BEGIN heavenfall (B187): sGameControl's button-layout read (0x2B0174: `settings + 0x7D ? settings + 0x7E : 0xFF`). The game
+// starts its extra pad, the only way it gets the C-stick, while this is not 0xFF, i.e. while its Circle Pad Pro option (off by
+// default) is on. With Heavenfall on the answer 0xFF is the default layout, so the Radial Menu, Better Camera and Camera Speed
+// get the C-stick whatever the option says; nothing is written to the game's settings or save (yield_table.h).
+std::atomic<bool> extra_pad_forced{false};
+void ExtraPadLayout(RCtx* ctx, RFunc original) {
+    original(ctx);
+    const unsigned answer = ctx->r[0] & 0xff;
+    const bool yield = Port::Yield::On();
+    extra_pad_forced.store(Port::Yield::ExtraPadForced(answer, yield), std::memory_order_relaxed);
+    ctx->r[0] = Port::Yield::ExtraPadConfig(answer, yield);
+}
+// END heavenfall
+
 // ── The game thread's cheap calls done by the host (1.2: docs/research/gamethread.md, "For the user to decide")
 
 /// The game's svcGetThreadId(u32* out, Handle) wrapper (0x001091f4: str r0, [sp, #-4]!; svc 0x37; ldr r2, [sp];
@@ -4501,6 +4626,7 @@ constexpr Hook HOOKS[] = {
     {0x00288f4c, "PanelManager::isTapped", PanelIsTapped},
     {0x00694c98, "sMhPad::update", MhPadUpdate},
     {0x00bfcfd8, "sMhCamera::turnByInput", CameraTurnByInput},
+    {0x002b0174, "sGameControl::extraPadLayout", ExtraPadLayout},  // heavenfall (B187)
     {0x00b7c010, "QuestFlow::startQuest", StartQuest},
     {0x0065c18c, "aQuest::playing", QuestPlaying},
     {0x00ae65a4, "nLayout::objectConstants", LayoutObjectConstants},
@@ -4593,7 +4719,7 @@ std::vector<std::string> Install(const RCodeInfo& info) {
     frames = 0;
     dlc_installed = -1, dlc_flags_phase = 0, dlc_flags_backup.clear(), dlc_flags_failed = false, dlc_flags_set = 0;
     supply_flight_seen = 0, supply_taken = 0, supply_taken_ns = 0;
-    owner_regions.clear();
+    owner_regions.Clear();
     quest_start_held = 0;
     target_held = 0;
     skip_offered = false;
@@ -4630,7 +4756,9 @@ std::vector<std::string> Install(const RCodeInfo& info) {
     }
     for (int i = 0; i < HUD_OBJECT_COUNT; ++i) {
         hud_object_drawn_at[i] = 0;
+        hud_object_box_set[i] = false;
     }
+    mod_hud_size = mod_hud_size_installed;
     {
         std::lock_guard lock(game_state_mutex);
         game_state = game_state_logged = GameState{};
@@ -4677,9 +4805,6 @@ std::vector<std::string> Install(const RCodeInfo& info) {
     }
     if (options.trace_panels) {
         log.push_back("tracing touch panels");
-    }
-    if (options.kick_button) {
-        log.push_back(fmt::format("kick on pad button {:04X}", options.kick_button));
     }
     if (options.target_button) {
         log.push_back(fmt::format("target camera on pad button {:04X}", options.target_button));
@@ -4799,6 +4924,25 @@ void AddCameraTurn(float yaw_degrees, float pitch_degrees) {
     add(camera_turn_pitch, pitch_degrees);
 }
 
+// BEGIN heavenfall (B187)
+bool ExtraPadForced() { return extra_pad_forced.load(std::memory_order_relaxed); }
+// END heavenfall
+
+// BEGIN heavenfall (B366)
+HudPicture CurrentHudPicture() {
+    HudPicture p;
+    const float shown = ShownRows();
+    p.left = (TOP_ROWS - shown) / 2.0f, p.right = (TOP_ROWS + shown) / 2.0f;
+    // as LayoutObjectConstants draws the map: its side's move (none: HUD_SIDE), the player's offset, the touch shift
+    p.map_dx = HudFace::EdgeMove(HudSide(HUD_MAP), static_cast<float>(EdgeRows())) + options.hud_dx[HUD_MAP] -
+               TouchMapShift();
+    p.map_dy = options.hud_dy[HUD_MAP];
+    p.map_scale = options.hud_size * options.hud_k[HUD_MAP];
+    p.map_anchor[0] = HUD_ANCHOR[HUD_MAP][0], p.map_anchor[1] = HUD_ANCHOR[HUD_MAP][1];
+    return p;
+}
+// END heavenfall
+
 bool CameraTurnActive() {
     const s64 at = camera_hook_ran_at.load(std::memory_order_relaxed);
     return at != 0 && SteadyNs() - at < 300'000'000;  // within 0.3 s
@@ -4849,6 +4993,24 @@ GameState CurrentGameState() {
     return game_state;
 }
 
+// BEGIN heavenfall (1.1.2): the crash report's facts of the game (hooks.h)
+StopFacts FactsAtStop(bool (*read)(std::uint32_t address, void* out, std::size_t size)) {
+    constexpr u32 QUEST_HOLDER_NUMBER = 0xad50;  // u32: the quest's number (presence.cpp's HOLDER_QUEST_ID)
+    StopFacts facts;
+    facts.state = game_state;  // (no lock: see hooks.h)
+    u32 control = 0, holder = 0, number = 0;
+    u8 mode = 0;
+    if (read(GAME_CONTROL, &control, 4) && control != 0 && read(control + GAME_CONTROL_MODE, &mode, 1)) {
+        facts.mode = mode;
+    }
+    if (facts.mode == 1 && read(QUEST_HOLDER, &holder, 4) && holder != 0 &&
+        read(holder + QUEST_HOLDER_NUMBER, &number, 4) && number > 0 && number < 0x100000) {
+        facts.quest = static_cast<int>(number);
+    }
+    return facts;
+}
+// END heavenfall
+
 bool QuickItemsOn() {
     return options.quick_items;
 }
@@ -4885,6 +5047,11 @@ int SkipHint() {
 
 const char* HudPartKey(int part) {
     return part >= 0 && part < HUD_PART_COUNT ? HUD_KEYS[part] : "";
+}
+
+void SetModHudSize(float size) {
+    mod_hud_size_installed = size > 0.0f && size < 1.0f ? size : 0.0f;
+    mod_hud_size = mod_hud_size_installed;
 }
 
 void TapTargetCamera() {
@@ -4931,7 +5098,10 @@ void ScrollItemBar(int steps) {
     item_steps_asked = std::clamp(now + steps, -4, 4);
 }
 
-bool SetOption(const std::string& key, const std::string& value) {
+bool SetOption(const std::string& key, const std::string& player_value) {
+    // BEGIN heavenfall: as in Set (a yielded setting changed while the game runs stays neutral)
+    const std::string value = Port::Yield::Apply(key, player_value);
+    // END heavenfall
     if (HuntAids::SetOption(key, value)) {  // monsters_on_map, damage_numbers: taken at the next frame
         return true;
     }
@@ -4980,7 +5150,6 @@ bool SetOption(const std::string& key, const std::string& value) {
     // the options the hooks read each time they run; the others are applied once at start-up
     static constexpr std::string_view live[] = {
         "fps", "refresh_rate", "steady", "dither", "stereo_3d", "antialiasing", "fov", "render_flags_set", "render_flags_clear",
-        "kick",
         "target", "skip", "skip_panel", "skip_hint", "skip_end", "skip_end_hold", "touch_overlay",
         "quest_overlay", "target_overlay",
         "hud_edges", "hud_touch", "hud_anchor", "trace_frames", "trace_layout", "trace_panels", "bloom", "motion_blur",

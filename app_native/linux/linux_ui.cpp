@@ -446,6 +446,7 @@ void Ui::StartHeavenfall(bool check_upstream, const HeavenfallConfig* config) {
     request.object_cache = paths_->cache / "objects";
     request.log_file = paths_->prepare_log.parent_path() / "heavenfall.log";
     request.check_upstream = check_upstream;
+    request.venv_dir = paths_->profiles.parent_path() / "python-env";
     request.config = config ? *config : *heavenfall_;
     const HeavenfallConfig building = request.config;  // (may alias hf_pending_)
     if (installer_.Start(std::move(request))) hf_pending_ = building;
@@ -769,6 +770,27 @@ void Ui::DrawTabGraphics(Settings& s, bool& dirty) {
     }
     dirty |= ImGui::Checkbox("Auto Window Resolution", &s.auto_resolution);
     if (!s.auto_resolution) {
+        struct ResPreset { const char* label; int w; int h; };
+        static constexpr ResPreset kResPresets[] = {
+            {"800x480 (2x Top)", 800, 480},
+            {"1280x720 (720p)", 1280, 720},
+            {"1600x900 (900p)", 1600, 900},
+            {"1920x1080 (1080p)", 1920, 1080},
+            {"2560x1440 (1440p)", 2560, 1440},
+            {"3840x2160 (4K)", 3840, 2160},
+        };
+        std::string cur_res = std::to_string(s.output_width) + "x" + std::to_string(s.output_height);
+        if (ImGui::BeginCombo("Resolution Preset", cur_res.c_str())) {
+            for (const auto& p : kResPresets) {
+                const bool sel = (s.output_width == p.w && s.output_height == p.h);
+                if (ImGui::Selectable(p.label, sel)) {
+                    s.output_width = p.w;
+                    s.output_height = p.h;
+                    dirty = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
         dirty |= ImGui::InputInt("Output Width", &s.output_width, 64, 160);
         dirty |= ImGui::InputInt("Output Height", &s.output_height, 64, 160);
         s.output_width = std::clamp(s.output_width, 320, 16384);

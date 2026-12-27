@@ -8,6 +8,7 @@
 #include <fstream>
 #include <sstream>
 
+#include "core/file_ops.h"
 #include "core/kv_file.h"
 
 namespace linux_port {
@@ -385,14 +386,17 @@ bool SetHeavenfallInLoadOrder(const fs::path& user_dir, bool enable, std::string
 
     // Create one-time safety backup before modifying an existing load_order.txt.
     if (FileExists(order_file) && !FileExists(backup_file)) {
-        fs::copy_file(order_file, backup_file, fs::copy_options::overwrite_existing, ec);
-        ec.clear();
+        if (!CopyFileDurable(order_file, backup_file, error)) return false;  // (no backup, no change)
     }
 
     std::vector<std::string> out_lines;
     bool found = false;
     const std::string entry = enable ? std::string(kHeavenfallModName) : std::string("# off: ") + kHeavenfallModName;
     if (FileExists(order_file)) {
+        if (!std::ifstream(order_file)) {  // (read as empty it would be overwritten)
+            if (error) *error = "cannot read " + order_file.string();
+            return false;
+        }
         for (const std::string& raw : ReadLines(order_file)) {
             const std::string t = Trim(raw);
             if (t == kHeavenfallModName || t == std::string("# off: ") + kHeavenfallModName) {
@@ -409,21 +413,9 @@ bool SetHeavenfallInLoadOrder(const fs::path& user_dir, bool enable, std::string
     }
     if (!found) out_lines.push_back(entry);
 
-    const fs::path tmp = order_file.string() + ".tmp";
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) {
-            if (error) *error = "cannot write " + tmp.string();
-            return false;
-        }
-        for (const std::string& l : out_lines) out << l << '\n';
-    }
-    fs::rename(tmp, order_file, ec);
-    if (ec) {
-        if (error) *error = "cannot commit load_order.txt: " + ec.message();
-        return false;
-    }
-    return true;
+    std::string text;
+    for (const std::string& l : out_lines) text += l + '\n';
+    return WriteFileDurable(order_file, text, error);
 }
 
 bool RestoreLoadOrderBackup(const fs::path& user_dir, std::string* error) {
@@ -434,13 +426,7 @@ bool RestoreLoadOrderBackup(const fs::path& user_dir, std::string* error) {
         if (error) *error = "no load_order.txt backup found";
         return false;
     }
-    std::error_code ec;
-    fs::copy_file(backup_file, order_file, fs::copy_options::overwrite_existing, ec);
-    if (ec) {
-        if (error) *error = "cannot restore backup: " + ec.message();
-        return false;
-    }
-    return true;
+    return CopyFileDurable(backup_file, order_file, error);
 }
 
 void ApplyHeavenfallRuntimeEnv(const HeavenfallConfig& cfg, bool mod_active) {
