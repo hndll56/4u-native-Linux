@@ -66,3 +66,11 @@ The failed-write test limits the file size (RLIMIT_FSIZE); no disk was actually 
 
 ## Upgrade notes
 Existing Heavenfall installations are rebuilt. Rebuild the game's code library too: the runtime changed.
+
+## Single screen only, resolution settings
+- Fixed: with Heavenfall active the launcher also turned the port's own single screen on (MH4U_SINGLE_SCREEN=1), so
+  menus were moved twice. It is now "off" with the mod and "1" without it (regression test in linux_core_test).
+- The Linux app shows the top screen only: screen layout choice and F9 removed, the bottom picture is not uploaded or
+  drawn (the runtime still renders it). Heavenfall is always built with single screen.
+- "Screen Resolution" (window / full screen size) and "Internal Resolution" (--scale 1x-4x, applied at game start) are
+  separate settings, in the launcher and in Settings.

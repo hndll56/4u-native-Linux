@@ -331,11 +331,9 @@ bool ScreenTarget::Update(SDL_Renderer* renderer,
         internal.width = std::min(src_w, max_tex_dim);
         internal.height = std::min(src_h, max_tex_dim);
     } else {
-        // Compute from the 1x base resolution (so 0.2x..4.0x always yields the exact target resolution).
-        const int native_n = NativeSupersampleFactor(rs);
-        const int base_w = std::max(1, src_w / native_n);
-        const int base_h = std::max(1, src_h / native_n);
-        internal = ComputeInternalResolution(base_w, base_h, rs, max_tex_dim);
+        // Above 1x the native renderer already drew the picture at --scale (fixed when the game started), so it is
+        // shown as it comes. Dividing by the current setting broke when the setting changed during a game.
+        internal = ComputeInternalResolution(src_w, src_h, std::min(rs, 1.0), max_tex_dim);
     }
 
     char sig[160];

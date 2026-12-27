@@ -162,7 +162,7 @@ bool LoadHeavenfallConfig(const fs::path& file, HeavenfallConfig* out, std::vect
     };
 
     flag("enabled", &out->enabled);
-    flag("single_screen", &out->single_screen);
+    // single_screen is not read: the Linux port is single screen only, so Heavenfall is always built with it.
     str("hud_scale", &out->hud_scale);
     if (out->hud_scale != "50" && out->hud_scale != "60" && out->hud_scale != "70" &&
         out->hud_scale != "80" && out->hud_scale != "90" && out->hud_scale != "100") {
@@ -430,11 +430,11 @@ bool RestoreLoadOrderBackup(const fs::path& user_dir, std::string* error) {
 }
 
 void ApplyHeavenfallRuntimeEnv(const HeavenfallConfig& cfg, bool mod_active) {
-    if (mod_active && cfg.enabled && cfg.single_screen) {
-        setenv("MH4U_SINGLE_SCREEN", "1", 1);
-    } else {
-        unsetenv("MH4U_SINGLE_SCREEN");
-    }
+    (void)cfg;
+    // Heavenfall's code mod moves the touch-screen menus itself. The port's own single screen (onescreen.cpp) must be
+    // off then, or every menu is moved twice. "off" (not unset) also overrides single_screen in mh4u.ini. Without the
+    // mod the port's single screen is used, so the menus stay reachable: the touch screen is never shown.
+    setenv("MH4U_SINGLE_SCREEN", mod_active ? "off" : "1", 1);
 }
 
 }  // namespace linux_port

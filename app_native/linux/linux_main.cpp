@@ -114,6 +114,11 @@ bool Parse(int argc, char** argv, Args* args) {
 void ApplyDisplayMode(SDL_Window* window, const linux_port::Settings& s) {
     if (s.display_mode == "fullscreen") {
         SDL_SetWindowBordered(window, true);
+        SDL_DisplayMode wanted{};
+        const bool custom = !s.auto_resolution &&
+                            SDL_GetClosestFullscreenDisplayMode(SDL_GetDisplayForWindow(window), s.output_width,
+                                                                s.output_height, 0.0f, true, &wanted);
+        SDL_SetWindowFullscreenMode(window, custom ? &wanted : nullptr);
         SDL_SetWindowFullscreen(window, true);
     } else if (s.display_mode == "borderless") {
         SDL_SetWindowFullscreen(window, false);
@@ -238,7 +243,7 @@ int main(int argc, char** argv) {
         bool heavenfall_active = false;
         Uint64 session_started_at = 0;
 
-        linux_port::ScreenTarget top, bottom;
+        linux_port::ScreenTarget top;
         linux_port::RuntimeStats stats;
         mh4n::u64 rate_count = 0;
         Uint64 rate_at = SDL_GetTicks();
@@ -316,7 +321,6 @@ int main(int argc, char** argv) {
             }
             playing = menu = false;
             top.Reset();
-            bottom.Reset();
             SDL_SetWindowRelativeMouseMode(window, false);
             ui.Refresh();
         };
@@ -360,20 +364,12 @@ int main(int argc, char** argv) {
             stats.session_seconds = playing ? static_cast<int>((SDL_GetTicks() - session_started_at) / 1000ULL) : 0;
 
             const linux_port::Screens screens = playing ? session.Latest() : linux_port::Screens{};
-            static bool single_screen_swapped = false;
-            const bool single_screen_active =
-                (playing && heavenfall_active && heavenfall.single_screen) || settings.layout == "single";
-            const linux_port::ScreenMode mode = single_screen_active
-                                                    ? (single_screen_swapped ? linux_port::ScreenMode::SingleBottom
-                                                                             : linux_port::ScreenMode::Single)
-                                                    : settings.layout == "side"      ? linux_port::ScreenMode::Side
-                                                    : settings.layout == "large-top" ? linux_port::ScreenMode::LargeTop
-                                                                                     : linux_port::ScreenMode::Stacked;
-            const int top_w = screens.top.width > 0
-                                  ? std::max(1, screens.top.width / linux_port::NativeSupersampleFactor(settings.render_scale))
+            // The top screen's width in console pixels, from its shape (400x240, or wider with widescreen).
+            const int top_w = screens.top.width > 0 && screens.top.height > 0
+                                  ? std::max(1, screens.top.width * linux_port::kBaseTopHeight / screens.top.height)
                                   : linux_port::kBaseTopWidth;
             const linux_port::Layout layout =
-                linux_port::Fit(out_w, out_h, top_w, mode, settings.aspect_ratio,
+                linux_port::Fit(out_w, out_h, top_w, linux_port::ScreenMode::Single, settings.aspect_ratio,
                                 settings.custom_aspect_w, settings.custom_aspect_h);
 
             SDL_Event event;
@@ -395,12 +391,6 @@ int main(int argc, char** argv) {
                 }
                 if (!playing && event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) ui.Refresh();
                 if (!playing && ui.TakeKey(event)) continue;
-                if (playing && single_screen_active && event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F9 &&
-                    !event.key.repeat) {
-                    single_screen_swapped = !single_screen_swapped;
-                    release_touch();
-                    continue;
-                }
                 if (playing && event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) {
                     if (!event.key.repeat) {
                         menu = !menu;
@@ -453,19 +443,9 @@ int main(int argc, char** argv) {
             SDL_RenderClear(renderer);
 
             if (playing && screens.count > 0) {
-                const bool render_top = !single_screen_active || !single_screen_swapped;
-                const bool render_bot = !single_screen_active || single_screen_swapped;
-                const bool ok_top = render_top
-                                        ? top.Update(renderer, screens.top.pixels, screens.top.width, screens.top.height,
-                                                     settings, caps.max_texture_size,
-                                                     static_cast<int>(layout.top.w), static_cast<int>(layout.top.h))
-                                        : true;
-                const bool ok_bot = render_bot
-                                        ? bottom.Update(renderer, screens.bottom.pixels, screens.bottom.width,
-                                                        screens.bottom.height, settings, caps.max_texture_size,
-                                                        static_cast<int>(layout.bottom.w), static_cast<int>(layout.bottom.h))
-                                        : true;
-                if (!ok_top || !ok_bot) {
+                // Only the top screen is uploaded and drawn.
+                if (!top.Update(renderer, screens.top.pixels, screens.top.width, screens.top.height, settings,
+                                caps.max_texture_size, static_cast<int>(layout.top.w), static_cast<int>(layout.top.h))) {
                     Log(std::string("texture: ") + SDL_GetError(), true);
                     running = false;
                     exit_code = 1;
@@ -476,13 +456,9 @@ int main(int argc, char** argv) {
                 const SDL_Rect clip_rect{static_cast<int>(layout.viewport.x), static_cast<int>(layout.viewport.y),
                                          static_cast<int>(layout.viewport.w + 0.5f), static_cast<int>(layout.viewport.h + 0.5f)};
                 SDL_SetRenderClipRect(renderer, &clip_rect);
-                if (render_top && top.Texture() != nullptr) {
+                if (top.Texture() != nullptr) {
                     const SDL_FRect dst{layout.top.x, layout.top.y, layout.top.w, layout.top.h};
                     SDL_RenderTexture(renderer, top.Texture(), nullptr, &dst);
-                }
-                if (render_bot && bottom.Texture() != nullptr) {
-                    const SDL_FRect dst{layout.bottom.x, layout.bottom.y, layout.bottom.w, layout.bottom.h};
-                    SDL_RenderTexture(renderer, bottom.Texture(), nullptr, &dst);
                 }
                 SDL_SetRenderClipRect(renderer, nullptr);
             } else {
@@ -578,7 +554,6 @@ int main(int argc, char** argv) {
         }
         if (playing) end_game();
         top.Reset();
-        bottom.Reset();
     }
 
     std::string error;

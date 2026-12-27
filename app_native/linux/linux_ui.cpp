@@ -141,6 +141,62 @@ Ui::~Ui() {
     if (logo_.texture) SDL_DestroyTexture(logo_.texture);
 }
 
+namespace {
+
+// Window / full screen size. Independent of the internal resolution.
+bool ScreenResolutionCombo(const char* label, Settings& s) {
+    struct Size {
+        int w, h;
+    };
+    static constexpr Size kSizes[] = {{1280, 720}, {1280, 800}, {1366, 768}, {1600, 900},
+                                      {1920, 1080}, {2560, 1440}, {3840, 2160}};
+    const auto name = [](int w, int h) { return std::to_string(w) + "x" + std::to_string(h); };
+    bool changed = false;
+    const std::string current = s.auto_resolution ? "Auto" : name(s.output_width, s.output_height);
+    if (ImGui::BeginCombo(label, current.c_str())) {
+        if (ImGui::Selectable("Auto", s.auto_resolution)) {
+            s.auto_resolution = true;
+            changed = true;
+        }
+        for (const Size& z : kSizes) {
+            if (ImGui::Selectable(name(z.w, z.h).c_str(), current == name(z.w, z.h))) {
+                s.auto_resolution = false;
+                s.output_width = z.w;
+                s.output_height = z.h;
+                changed = true;
+            }
+        }
+        ImGui::EndCombo();
+    }
+    return changed;
+}
+
+// The native renderer's whole-number --scale.
+bool InternalResolutionCombo(const char* label, Settings& s) {
+    const auto name = [](int n) {
+        return std::to_string(n) + "x (" + std::to_string(kBaseTopWidth * n) + "x" +
+               std::to_string(kBaseTopHeight * n) + ")";
+    };
+    bool changed = false;
+    const std::string current =
+        s.render_scale < 1.0 ? FormatScale(s.render_scale) : name(NativeSupersampleFactor(s.render_scale));
+    if (ImGui::BeginCombo(label, current.c_str())) {
+        for (int n = 1; n <= 4; ++n) {
+            if (ImGui::Selectable(name(n).c_str(), current == name(n))) {
+                s.render_scale = n;
+                s.scale = n;
+                s.resolution_mode = "scale";
+                s.graphics_preset = "custom";
+                changed = true;
+            }
+        }
+        ImGui::EndCombo();
+    }
+    return changed;
+}
+
+}  // namespace
+
 void Ui::Refresh() {
     install_ = CheckInstallation(paths_->profiles, settings_->last_profile);
     hf_scanned_ = false;
@@ -378,17 +434,12 @@ void Ui::DrawDashboard(Requests* out, const PrepareStatus& status) {
     changed |= Choice("##mode", &settings_->display_mode, {"windowed", "fullscreen", "borderless"});
     ImGui::SameLine();
     ImGui::TextColored(theme::kInk, "Display");
-    float scale = static_cast<float>(NormalizeRenderScale(settings_->render_scale));
-    if (ImGui::SliderFloat("##scale", &scale, 0.2f, 4.0f, "%.1fx")) {
-        settings_->render_scale = NormalizeRenderScale(scale);
-        settings_->scale = NativeSupersampleFactor(settings_->render_scale);
-        settings_->resolution_mode = "scale";
-        settings_->graphics_preset = "custom";
-    }
-    changed |= ImGui::IsItemDeactivatedAfterEdit();
+    changed |= ScreenResolutionCombo("##screenres", *settings_);
     ImGui::SameLine();
-    ImGui::TextColored(theme::kInk, "Scale");
-    ImGui::PopItemWidth();
+    ImGui::TextColored(theme::kInk, "Screen");
+    changed |= InternalResolutionCombo("##internalres", *settings_);
+    ImGui::SameLine();
+    ImGui::TextColored(theme::kInk, "Internal");
     changed |= ImGui::Checkbox("##vsync", &settings_->vsync);
     ImGui::SameLine();
     ImGui::TextColored(theme::kInk, "VSync");
@@ -400,7 +451,7 @@ void Ui::DrawDashboard(Requests* out, const PrepareStatus& status) {
     }
     const Resolution top = ComputeInternalResolution(kBaseTopWidth, kBaseTopHeight, settings_->render_scale,
                                                      caps_.max_texture_size);
-    ImGui::Text("Top screen renders at %dx%d", top.width, top.height);
+    ImGui::Text("Game renders at %dx%d", top.width, top.height);
     EndSheet();
 }
 
@@ -528,7 +579,6 @@ void Ui::DrawHeavenfall() {
     pick("Button icons", &c.button_icons, {"default", "3ds", "xbox", "xbox_white", "playstation", "playstation_white",
                                            "steam_deck", "steam_deck_white", "switch", "switch_white"});
     ImGui::SeparatorText("Screen");
-    box("Single screen", &c.single_screen);
     pick("HUD size %", &c.hud_scale, {"100", "90", "80", "70", "60", "50"});
     ImGui::SeparatorText("Cheats");
     box("Enable cheats", &c.cheats_enabled);
@@ -741,23 +791,11 @@ void Ui::DrawTabGraphics(Settings& s, bool& dirty) {
     ImGui::NewLine();
     ImGui::Spacing();
 
-    // Render Scale Slider (0.2x .. 4.0x, step 0.1x)
-    float rs = static_cast<float>(NormalizeRenderScale(s.render_scale));
-    if (ImGui::SliderFloat("Render Scale", &rs, 0.2f, 4.0f, "%.1fx")) {
-        s.render_scale = NormalizeRenderScale(rs);
-        s.scale = NativeSupersampleFactor(s.render_scale);
-        s.graphics_preset = "custom";
-        s.resolution_mode = "scale";
-        dirty = true;
-    }
-    HelpTooltip("Changes the actual internal render target resolution from 0.2x (80x48) up to 4.0x (1600x960) in 0.1x steps.");
-    const Resolution top = ComputeInternalResolution(kBaseTopWidth, kBaseTopHeight, s.render_scale, caps_.max_texture_size);
-    const Resolution bot = ComputeInternalResolution(kBaseBottomWidth, kBaseBottomHeight, s.render_scale, caps_.max_texture_size);
-    ImGui::Text("Internal Top: %dx%d  |  Internal Bottom: %dx%d  |  Native SS: %dx",
-                top.width, top.height, bot.width, bot.height, NativeSupersampleFactor(s.render_scale));
-
-    ImGui::Spacing();
-    dirty |= Choice("Screen layout", &s.layout, {"stacked", "side", "large-top", "single"});
+    dirty |= InternalResolutionCombo("Internal Resolution", s);
+    HelpTooltip("Resolution the 3D picture is drawn at (--scale). Applies the next time the game starts.");
+    dirty |= ScreenResolutionCombo("Screen Resolution", s);
+    HelpTooltip("Size of the window or full screen mode. Auto follows the window. A tiling window manager "
+                "(niri, sway, ...) decides the size of tiled windows itself: use fullscreen or a floating window.");
     if (ImGui::BeginCombo("Display Mode", s.display_mode.c_str())) {
         for (const char* m : {"windowed", "fullscreen", "borderless"}) {
             if (ImGui::Selectable(m, s.display_mode == m)) {
@@ -768,35 +806,6 @@ void Ui::DrawTabGraphics(Settings& s, bool& dirty) {
         }
         ImGui::EndCombo();
     }
-    dirty |= ImGui::Checkbox("Auto Window Resolution", &s.auto_resolution);
-    if (!s.auto_resolution) {
-        struct ResPreset { const char* label; int w; int h; };
-        static constexpr ResPreset kResPresets[] = {
-            {"800x480 (2x Top)", 800, 480},
-            {"1280x720 (720p)", 1280, 720},
-            {"1600x900 (900p)", 1600, 900},
-            {"1920x1080 (1080p)", 1920, 1080},
-            {"2560x1440 (1440p)", 2560, 1440},
-            {"3840x2160 (4K)", 3840, 2160},
-        };
-        std::string cur_res = std::to_string(s.output_width) + "x" + std::to_string(s.output_height);
-        if (ImGui::BeginCombo("Resolution Preset", cur_res.c_str())) {
-            for (const auto& p : kResPresets) {
-                const bool sel = (s.output_width == p.w && s.output_height == p.h);
-                if (ImGui::Selectable(p.label, sel)) {
-                    s.output_width = p.w;
-                    s.output_height = p.h;
-                    dirty = true;
-                }
-            }
-            ImGui::EndCombo();
-        }
-        dirty |= ImGui::InputInt("Output Width", &s.output_width, 64, 160);
-        dirty |= ImGui::InputInt("Output Height", &s.output_height, 64, 160);
-        s.output_width = std::clamp(s.output_width, 320, 16384);
-        s.output_height = std::clamp(s.output_height, 240, 16384);
-    }
-
     if (ImGui::BeginCombo("Aspect Ratio", s.aspect_ratio.c_str())) {
         for (const char* ar : {"original", "4:3", "16:9", "16:10", "21:9", "stretch", "custom"}) {
             if (ImGui::Selectable(ar, s.aspect_ratio == ar)) {
@@ -967,7 +976,7 @@ void Ui::DrawTabMods() {
     }
     ImGui::Spacing();
     ImGui::Checkbox("Enable Heavenfall Mod Integration", &hf.enabled);
-    HelpTooltip("Activates Heavenfall runtime settings (including Single-Screen mode) and load_order.txt management.");
+    HelpTooltip("Activates Heavenfall runtime settings (single screen) and load_order.txt management.");
     ImGui::SameLine();
     if (ImGui::Button("Open Heavenfall menu")) Show(Page::Heavenfall);
 
@@ -1183,12 +1192,7 @@ void Ui::DrawGameMenu(Requests* out, const RuntimeStats& stats, const std::deque
         out->settings_changed = true;
     }
 
-    float rs = static_cast<float>(NormalizeRenderScale(settings_->render_scale));
-    if (ImGui::SliderFloat("Render Scale (live)", &rs, 0.2f, 4.0f, "%.1fx")) {
-        settings_->render_scale = NormalizeRenderScale(rs);
-        settings_->resolution_mode = "scale";
-        out->settings_changed = true;
-    }
+    ImGui::TextDisabled("Internal resolution can be changed in the launcher before starting.");
 
     if (ImGui::BeginCombo("Aspect Ratio (live)", settings_->aspect_ratio.c_str())) {
         for (const char* ar : {"original", "4:3", "16:9", "16:10", "21:9", "stretch"}) {

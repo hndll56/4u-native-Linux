@@ -268,6 +268,11 @@ void TestHeavenfall(const fs::path& tmp) {
     // 2. Heavenfall config round-trip & CLI arg generation
     linux_port::HeavenfallConfig hf;
     hf.enabled = true;
+    // Regression: with Heavenfall's code mod the port's own single screen must be off, or menus are moved twice.
+    linux_port::ApplyHeavenfallRuntimeEnv(hf, true);
+    Check(std::string(std::getenv("MH4U_SINGLE_SCREEN")) == "off", "Heavenfall active: port single screen off");
+    linux_port::ApplyHeavenfallRuntimeEnv(hf, false);
+    Check(std::string(std::getenv("MH4U_SINGLE_SCREEN")) == "1", "no mod: port single screen on");
     hf.single_screen = true;
     hf.hud_scale = "80";
     hf.damage_numbers = true;
