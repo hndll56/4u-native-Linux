@@ -1,5 +1,11 @@
 # Linux port status (unofficial, modified version of upstream 1.2.1; see ADDITIONAL-TERMS)
 
+## Launcher redesign (single game)
+Dashboard / Settings / About with a two-file setup wizard; see docs/LINUX_LAUNCHER.md. Tested on Xvfb with a synthetic
+installation: ready dashboard, Launch click, core tests (invalid/missing files, failed setup keeps the old install).
+Not tested: a successful preparation from real CIAs, real hardware, Wayland. The text below predates this change.
+
+
 Test machine: Ubuntu 24.04 x86-64 container, GCC 13.3, 1 core, about 3 GB RAM, no GPU. X11 = Xvfb, Wayland =
 headless Weston, Vulkan = lavapipe (software), audio = SDL dummy. No desktop, hardware or game dump.
 

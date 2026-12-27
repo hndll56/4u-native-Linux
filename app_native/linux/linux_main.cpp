@@ -1,7 +1,4 @@
-// The desktop Linux app (unofficial): MH4U Guild-themed launcher, game library, preparation,
-// complete 10-section settings with real graphics controls (0.2x-4.0x render scale, FXAA,
-// Sharp Bilinear/Lanczos scaling, live Shadows/Mipmaps toggle, aspect ratio, color grading,
-// frame limiter & pacing), and the native runtime on its own thread (linux_session).
+// The desktop Linux app (unofficial): the MH4U launcher and the native runtime on its own thread (linux_session).
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
@@ -40,16 +37,16 @@ namespace {
 using linux_port::Requests;
 using linux_port::Ui;
 
-constexpr const char* kTitle = "MH4U Linux Port — Guild Edition (unofficial)";
+constexpr const char* kTitle = "MH4U Linux (unofficial)";
 constexpr const char* kUsage =
-    "usage: mh4u-linux [options]                      the Guild launcher & game library\n"
+    "usage: mh4u-linux [options]                      the launcher\n"
     "       mh4u-linux GAME --code LIB [options]      run a game folder directly\n"
     "  --user DIR       saves (direct runs)\n"
     "  --gpu NAME       native-display or null-display\n"
-    "  --page NAME      start on dashboard, library, add, settings, or advanced\n"
+    "  --page NAME      start on dashboard, setup, settings, mods, or about\n"
     "  --frames N       quit after N frames (a running game: screen updates)\n"
     "  --screenshot F   save the window as PNG when --frames is reached\n"
-    "  F11 fullscreen. Esc: Guild pause & live graphics menu.\n";
+    "  F11 fullscreen. Esc: in-game menu.\n";
 
 std::mutex g_log_mutex;
 FILE* g_log = nullptr;
@@ -153,7 +150,7 @@ int main(int argc, char** argv) {
         }
         paths = {config / "settings.ini", config / linux_port::kHeavenfallConfigFile,
                  data / "profiles", data / "user", state / "mh4u-linux.log",
-                 state / "preparation.log", linux_port::CacheDir()};
+                 state / "preparation.log", linux_port::CacheDir(), data / "art"};
         std::error_code ec;
         std::filesystem::create_directories(state, ec);
         g_log = std::fopen(paths.log_file.c_str(), "w");
@@ -171,7 +168,7 @@ int main(int argc, char** argv) {
     }
 
     // Native Linux desktop integration hints (Wayland/X11 friendly, HiDPI aware).
-    SDL_SetAppMetadata("MH4U Linux Port", "1.3.0-linux", "org.mh4u.linux.unofficial");
+    SDL_SetAppMetadata("MH4U Linux Port", MH4U_LINUX_VERSION, "org.mh4u.linux.unofficial");
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
 
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -198,6 +195,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    SDL_SetWindowMinimumSize(window, 920, 640);
     const linux_port::GpuCapabilities caps = linux_port::QueryCapabilities(window, renderer);
     Log("video driver: " + caps.video_driver + ", audio driver: " + caps.audio_driver +
         ", renderer: " + caps.renderer_name + ", max texture: " + std::to_string(caps.max_texture_size));
@@ -222,17 +220,15 @@ int main(int argc, char** argv) {
         auto pads = mh4n::app::MakeSdlGamepads();
         mh4n::app::InputMapper mapper(pads.get());
         linux_port::Preparation preparation;
-        Ui ui(window, &settings, &heavenfall, &paths, &preparation);
+        Ui ui(window, renderer, &settings, &heavenfall, &paths, &preparation);
         ui.SetCapabilities(caps);
         linux_port::GameSession session;
         mapper.on_state = [&session](const mh4n::InputState& state) { session.SetInput(state); };
 
-        if (args.page == "add") ui.Show(Ui::Page::Add);
-        else if (args.page == "library") ui.Show(Ui::Page::Library);
+        if (args.page == "setup") ui.ShowSetup();
         else if (args.page == "settings") ui.Show(Ui::Page::Settings);
-        else if (args.page == "advanced") ui.ShowSettingsTab(Ui::SettingsTab::AdvancedGraphics);
-        else if (args.page == "heavenfall" || args.page == "mods") ui.ShowSettingsTab(Ui::SettingsTab::Mods);
-        else ui.Show(Ui::Page::Dashboard);
+        else if (args.page == "about") ui.Show(Ui::Page::About);
+        else if (args.page == "mods") ui.ShowSettingsTab(Ui::SettingsTab::Mods);
 
         bool playing = false, menu = false, touching = false, running = true;
         const bool direct = !args.game.empty();
@@ -360,6 +356,10 @@ int main(int argc, char** argv) {
                                 settings.custom_aspect_w, settings.custom_aspect_h);
 
             SDL_Event event;
+            // In the launcher, sleep until something happens (a short limit keeps progress and pads alive).
+            if (!playing && args.frames == 0) {
+                SDL_WaitEventTimeout(nullptr, preparation.Status().state == linux_port::PrepareState::Running ? 33 : 100);
+            }
             while (SDL_PollEvent(&event)) {
                 if (event.type == SDL_EVENT_QUIT) {
                     running = false;
@@ -372,6 +372,7 @@ int main(int argc, char** argv) {
                     ApplyDisplayMode(window, settings);
                     continue;
                 }
+                if (!playing && event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) ui.Refresh();
                 if (!playing && ui.TakeKey(event)) continue;
                 if (playing && event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) {
                     if (!event.key.repeat) {
@@ -475,6 +476,12 @@ int main(int argc, char** argv) {
                 ui.Draw(&requests, stats, errors_copy);
             } else if (menu) {
                 ui.DrawGameMenu(&requests, stats, errors_copy);
+            } else if (screens.count == 0) {
+                ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+                ImGui::Begin("##launching", nullptr,
+                             ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs);
+                ImGui::TextUnformatted("Launching Monster Hunter 4 Ultimate...  (Esc: menu)");
+                ImGui::End();
             } else if (settings.show_fps_overlay) {
                 ImGui::SetNextWindowPos(ImVec2(12.0f, 12.0f), ImGuiCond_Always);
                 ImGui::SetNextWindowBgAlpha(0.68f);
@@ -516,10 +523,7 @@ int main(int argc, char** argv) {
                 mapper.SetMuted(false);
             }
             if (!requests.launch.empty()) {
-                ui.Refresh();
-                for (const linux_port::Profile& p : ui.Profiles()) {
-                    if (p.id == requests.launch) launch(p);
-                }
+                if (!playing && ui.Current().profile.id == requests.launch) launch(ui.Current().profile);
             }
             if (playing && (requests.exit_game || session.Done())) {
                 end_game();
@@ -535,10 +539,9 @@ int main(int argc, char** argv) {
                     SDL_DelayNS(target_ns - elapsed_ns);
                 }
             } else {
-                const Uint32 idle_ms = playing
-                                           ? (settings.frame_pacing == "low-latency" ? 0
-                                              : settings.frame_pacing == "power-saver" ? 4 : 1)
-                                           : 10;
+                const Uint32 idle_ms = !playing ? 0
+                                       : settings.frame_pacing == "low-latency" ? 0
+                                       : settings.frame_pacing == "power-saver" ? 4 : 1;
                 if (idle_ms > 0) SDL_Delay(idle_ms);
             }
         }

@@ -30,7 +30,7 @@ enum class PrepareState { Idle, Running, Done, Failed, Cancelled };
 struct PrepareStatus {
     PrepareState state = PrepareState::Idle;
     std::string stage, error, profile_id;
-    int step = 0, steps = 3;
+    int step = 0, steps = 4;
     std::deque<std::string> log;  // the last lines
 };
 

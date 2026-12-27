@@ -54,6 +54,7 @@ void ApplyMh4uStyle() {
     c[ImGuiCol_ScrollbarGrabActive] = kGoldBright;
 
     c[ImGuiCol_CheckMark] = kGoldBright;
+    c[ImGuiCol_CheckboxSelectedBg] = kBgInput;
     c[ImGuiCol_SliderGrab] = kGold;
     c[ImGuiCol_SliderGrabActive] = kGoldBright;
 
@@ -146,56 +147,45 @@ void DrawOrnamentalDivider(float width) {
     ImGui::Dummy(ImVec2(w, 12.0f));
 }
 
-void DrawGameBanner(ImVec2 size, const char* title, const char* subtitle, bool ready, bool favorite) {
-    const ImVec2 p0 = ImGui::GetCursorScreenPos();
-    const ImVec2 p1{p0.x + size.x, p0.y + size.y};
+void DrawHero(ImVec2 size, ImTextureID banner, ImVec2 banner_size, ImTextureID logo, ImVec2 logo_size) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-
-    // Rich dark leather-to-crimson gradient backdrop
-    const ImU32 c_tl = ImGui::ColorConvertFloat4ToU32(ImVec4(0.24f, 0.12f, 0.08f, 1.0f));
-    const ImU32 c_tr = ImGui::ColorConvertFloat4ToU32(ImVec4(0.16f, 0.10f, 0.07f, 1.0f));
-    const ImU32 c_br = ImGui::ColorConvertFloat4ToU32(ImVec4(0.11f, 0.08f, 0.055f, 1.0f));
-    const ImU32 c_bl = ImGui::ColorConvertFloat4ToU32(ImVec4(0.20f, 0.105f, 0.065f, 1.0f));
-    dl->AddRectFilledMultiColor(p0, p1, c_tl, c_tr, c_br, c_bl);
-
-    // Subtle diagonal decorative lines (guild banner weave)
-    const ImU32 weave = IM_COL32(206, 163, 74, 18);
-    for (float x = -size.y; x < size.x; x += 22.0f) {
-        dl->AddLine({p0.x + x, p1.y}, {p0.x + x + size.y, p0.y}, weave, 1.0f);
+    const ImVec2 p0 = ImGui::GetCursorScreenPos(), p1{p0.x + size.x, p0.y + size.y};
+    dl->PushClipRect(p0, p1, true);
+    if (banner != ImTextureID{} && banner_size.x > 0 && banner_size.y > 0) {
+        // (cover: fill the area, cut what does not fit)
+        const float area = size.x / size.y, image = banner_size.x / banner_size.y;
+        const float u = image > area ? (1.0f - area / image) * 0.5f : 0.0f;
+        const float v = image < area ? (1.0f - image / area) * 0.5f : 0.0f;
+        dl->AddImage(banner, p0, p1, {u, v}, {1.0f - u, 1.0f - v});
+    } else {
+        dl->AddRectFilled(p0, p1, ImGui::GetColorU32(kBgCard));
+        const float w = size.x, h = size.y;
+        auto peak = [&](float x, float height, float half, ImU32 c) {
+            dl->AddTriangleFilled({p0.x + w * (x - half), p1.y}, {p0.x + w * x, p1.y - h * height},
+                                  {p0.x + w * (x + half), p1.y}, c);
+        };
+        peak(0.62f, 0.72f, 0.20f, IM_COL32(94, 72, 48, 255));
+        peak(0.86f, 0.92f, 0.22f, IM_COL32(78, 58, 40, 255));
+        peak(0.74f, 0.50f, 0.26f, IM_COL32(58, 44, 32, 255));
+        DrawGuildCrest(dl, {p0.x + w * 0.80f, p0.y + h * 0.40f}, h * 0.22f);
     }
-
-    // Double ornamental border
-    dl->AddRect(p0, p1, ImGui::ColorConvertFloat4ToU32(kGold), 6.0f, 2.0f, 0);
-    dl->AddRect({p0.x + 5.0f, p0.y + 5.0f}, {p1.x - 5.0f, p1.y - 5.0f},
-                ImGui::ColorConvertFloat4ToU32(kGoldDark), 4.0f, 1.0f, 0);
-
-    // Guild crest on left
-    const float crest_r = std::min(size.y * 0.34f, 44.0f);
-    DrawGuildCrest(dl, {p0.x + 28.0f + crest_r, p0.y + size.y * 0.5f}, crest_r);
-
-    // Title & subtitle
-    const float tx = p0.x + 48.0f + crest_r * 2.0f;
-    const ImU32 col_title = ImGui::ColorConvertFloat4ToU32(kParchment);
-    const ImU32 col_sub = ImGui::ColorConvertFloat4ToU32(kGoldBright);
-    ImFont* font = ImGui::GetFont();
-    const float title_sz = ImGui::GetFontSize() * 1.45f;
-    dl->AddText(font, title_sz, {tx, p0.y + size.y * 0.25f}, col_title, title);
-    if (subtitle && subtitle[0] != '\0') {
-        dl->AddText(font, ImGui::GetFontSize() * 0.98f, {tx, p0.y + size.y * 0.58f}, col_sub, subtitle);
+    // a shade on the left keeps the title readable over any picture
+    const ImU32 shade = IM_COL32(33, 26, 22, 235), clear = IM_COL32(33, 26, 22, 0);
+    dl->AddRectFilledMultiColor(p0, {p0.x + size.x * 0.65f, p1.y}, shade, clear, clear, shade);
+    float title_y = p0.y + size.y * 0.5f - 34.0f;
+    if (logo != ImTextureID{} && logo_size.x > 0 && logo_size.y > 0) {
+        float h = size.y - 24.0f, w = h * logo_size.x / logo_size.y;
+        if (w > size.x * 0.55f) { w = size.x * 0.55f; h = w * logo_size.y / logo_size.x; }
+        dl->AddImage(logo, {p0.x + 20.0f, p0.y + (size.y - h) * 0.5f}, {p0.x + 20.0f + w, p0.y + (size.y + h) * 0.5f});
+    } else {
+        ImFont* font = ImGui::GetFont();
+        dl->AddText(font, 34.0f, {p0.x + 28.0f, title_y}, ImGui::GetColorU32(kParchment), "MONSTER HUNTER 4");
+        dl->AddText(font, 34.0f, {p0.x + 28.0f, title_y + 36.0f}, ImGui::GetColorU32(kGoldBright), "ULTIMATE");
+        dl->AddText(font, 14.0f, {p0.x + 30.0f, title_y + 76.0f}, ImGui::GetColorU32(kParchmentDim),
+                    "Native Linux port (unofficial)");
     }
-
-    // Status pill in top-right corner
-    const char* badge = favorite ? (ready ? "FAVORITE  |  READY" : "FAVORITE  |  ISSUE")
-                                 : (ready ? "SOURCE READY" : "SOURCE ISSUE");
-    const ImVec2 tsz = ImGui::CalcTextSize(badge);
-    const ImVec2 bp1{p1.x - 14.0f, p0.y + 14.0f + tsz.y + 8.0f};
-    const ImVec2 bp0{bp1.x - tsz.x - 18.0f, p0.y + 14.0f};
-    const ImU32 bcol = ImGui::ColorConvertFloat4ToU32(ready ? ImVec4(0.16f, 0.38f, 0.22f, 0.95f)
-                                                            : ImVec4(0.55f, 0.16f, 0.14f, 0.95f));
-    dl->AddRectFilled(bp0, bp1, bcol, 10.0f);
-    dl->AddRect(bp0, bp1, ImGui::ColorConvertFloat4ToU32(ready ? kJade : kCrimsonBright), 10.0f, 1.0f, 0);
-    dl->AddText({bp0.x + 9.0f, bp0.y + 4.0f}, ImGui::ColorConvertFloat4ToU32(kParchment), badge);
-
+    dl->PopClipRect();
+    dl->AddRect(p0, p1, ImGui::GetColorU32(kGold), 4.0f, 1.5f);
     ImGui::Dummy(size);
 }
 

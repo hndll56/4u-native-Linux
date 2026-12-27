@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+#include "core/installation.h"
+#include "core/preparation.h"
 #include "core/game_source.h"
 #include "core/graphics_config.h"
 #include "core/heavenfall.h"
@@ -309,6 +311,49 @@ void TestHeavenfall(const fs::path& tmp) {
     Check(std::fabs(ss_169.top.w / ss_169.top.h - 16.0f / 9.0f) < 0.02f, "Single mode supports 16:9");
 }
 
+void TestInstallation(const fs::path& tmp) {
+    using linux_port::FilesState;
+    const fs::path root = tmp / "install", profiles = root / "profiles";
+    auto none = linux_port::CheckInstallation(profiles, "");
+    Check(none.files == FilesState::Missing && !none.Ready(), "nothing installed: Missing");
+
+    const fs::path one = profiles / "one";
+    fs::create_directories(one / "game");
+    Write(one / "game" / "exheader.bin", "x");
+    Write(one / "game" / "code.bin", "x");
+    std::string elf(20, '\0');
+    elf.replace(0, 4, "\x7f" "ELF");
+    elf[4] = 2; elf[5] = 1; elf[16] = 3; elf[18] = 62;
+    Write(one / "lib.so", elf);
+    Write(root / "base.cia", "b");
+    Write(root / "update.cia", "u");
+    Write(one / "game" / "source.txt",
+          "base=" + (root / "base.cia").string() + "\nupdate=" + (root / "update.cia").string() + "\n");
+    Write(one / "profile.ini", "name = One\ngame_dir = game\ncode_lib = lib.so\n");
+    Check(linux_port::CheckInstallation(profiles, "gone").Ready(), "an older profile is picked up");
+
+    // a preparation that fails leaves the working installation and no staging folder
+    Write(root / "bad.cia", "not a dump");
+    linux_port::Preparation preparation;
+    linux_port::PrepareRequest request;
+    request.game = root / "bad.cia";
+    request.update = root / "missing.cia";
+    request.profiles = profiles;
+    Check(preparation.Start(request), "preparation starts");
+    preparation.Wait();
+    Check(preparation.Status().state == linux_port::PrepareState::Failed, "invalid and missing files fail");
+    Check(linux_port::CheckInstallation(profiles, "one").Ready(), "the old installation survives a failure");
+    Check(std::distance(fs::directory_iterator(profiles), fs::directory_iterator{}) == 1, "staging is removed");
+
+    fs::remove(root / "update.cia");
+    const auto moved = linux_port::CheckInstallation(profiles, "one");
+    Check(moved.files == FilesState::Invalid && !moved.Ready(), "a moved dump is Invalid");
+    Write(one / "lib.so", "junk");
+    Check(!linux_port::CheckInstallation(profiles, "one").runtime_problem.empty(), "a bad library is a runtime error");
+    Check(!linux_port::MissingDependencies(root, "no-such-python", "no-such-cc", false).empty(),
+          "missing dependencies are reported");
+}
+
 void TestXdgPaths() {
     setenv("XDG_CONFIG_HOME", "/tmp/mh4u-xdg-cfg", 1);
     setenv("XDG_DATA_HOME", "/tmp/mh4u-xdg-data", 1);
@@ -333,6 +378,7 @@ int main() {
     TestSettingsAndLaunch(tmp);
     TestProfiles(tmp);
     TestHeavenfall(tmp);
+    TestInstallation(tmp);
     TestXdgPaths();
 
     fs::remove_all(tmp);
