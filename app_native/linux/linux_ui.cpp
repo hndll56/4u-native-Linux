@@ -756,7 +756,7 @@ void Ui::DrawTabGraphics(Settings& s, bool& dirty) {
                 top.width, top.height, bot.width, bot.height, NativeSupersampleFactor(s.render_scale));
 
     ImGui::Spacing();
-    dirty |= Choice("Screen layout", &s.layout, {"stacked", "side", "large-top"});
+    dirty |= Choice("Screen layout", &s.layout, {"stacked", "side", "large-top", "single"});
     if (ImGui::BeginCombo("Display Mode", s.display_mode.c_str())) {
         for (const char* m : {"windowed", "fullscreen", "borderless"}) {
             if (ImGui::Selectable(m, s.display_mode == m)) {

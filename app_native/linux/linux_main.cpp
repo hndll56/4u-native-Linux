@@ -360,11 +360,15 @@ int main(int argc, char** argv) {
             stats.session_seconds = playing ? static_cast<int>((SDL_GetTicks() - session_started_at) / 1000ULL) : 0;
 
             const linux_port::Screens screens = playing ? session.Latest() : linux_port::Screens{};
-            const bool single_screen_active = playing && heavenfall_active && heavenfall.single_screen;
-            const linux_port::ScreenMode mode = single_screen_active          ? linux_port::ScreenMode::Single
-                                                : settings.layout == "side"   ? linux_port::ScreenMode::Side
-                                                : settings.layout == "large-top" ? linux_port::ScreenMode::LargeTop
-                                                                                 : linux_port::ScreenMode::Stacked;
+            static bool single_screen_swapped = false;
+            const bool single_screen_active =
+                (playing && heavenfall_active && heavenfall.single_screen) || settings.layout == "single";
+            const linux_port::ScreenMode mode = single_screen_active
+                                                    ? (single_screen_swapped ? linux_port::ScreenMode::SingleBottom
+                                                                             : linux_port::ScreenMode::Single)
+                                                    : settings.layout == "side"      ? linux_port::ScreenMode::Side
+                                                    : settings.layout == "large-top" ? linux_port::ScreenMode::LargeTop
+                                                                                     : linux_port::ScreenMode::Stacked;
             const int top_w = screens.top.width > 0
                                   ? std::max(1, screens.top.width / linux_port::NativeSupersampleFactor(settings.render_scale))
                                   : linux_port::kBaseTopWidth;
@@ -391,6 +395,12 @@ int main(int argc, char** argv) {
                 }
                 if (!playing && event.type == SDL_EVENT_WINDOW_FOCUS_GAINED) ui.Refresh();
                 if (!playing && ui.TakeKey(event)) continue;
+                if (playing && single_screen_active && event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_F9 &&
+                    !event.key.repeat) {
+                    single_screen_swapped = !single_screen_swapped;
+                    release_touch();
+                    continue;
+                }
                 if (playing && event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) {
                     if (!event.key.repeat) {
                         menu = !menu;

@@ -20,7 +20,7 @@ struct Touch {
     int x = 0, y = 0;  // in 320 x 240
 };
 
-enum class ScreenMode { Stacked, Side, LargeTop, Single };
+enum class ScreenMode { Stacked, Side, LargeTop, Single, SingleBottom };
 
 inline Layout Fit(int out_w, int out_h, int top_width = 400, ScreenMode mode = ScreenMode::Stacked,
                   const std::string& aspect_ratio = "original", int custom_w = 16, int custom_h = 9) {
@@ -29,10 +29,11 @@ inline Layout Fit(int out_w, int out_h, int top_width = 400, ScreenMode mode = S
     if (fw <= 0.0f || fh <= 0.0f) return {};
 
     const float top = static_cast<float>(std::max(top_width, 1));
-    const float canvas_w = mode == ScreenMode::Single  ? top
-                           : mode == ScreenMode::Stacked ? std::max(top, 320.0f)
-                           : mode == ScreenMode::Side    ? top + 320.0f
-                                                         : top + 160.0f;
+    const float canvas_w = mode == ScreenMode::Single       ? top
+                           : mode == ScreenMode::SingleBottom ? 320.0f
+                           : mode == ScreenMode::Stacked      ? std::max(top, 320.0f)
+                           : mode == ScreenMode::Side         ? top + 320.0f
+                                                              : top + 160.0f;
     const float canvas_h = (mode == ScreenMode::Stacked) ? 480.0f : 240.0f;
 
     auto make_rects = [&](const Rect& vp, float ox, float oy, float sx, float sy) -> Layout {
@@ -41,6 +42,9 @@ inline Layout Fit(int out_w, int out_h, int top_width = 400, ScreenMode mode = S
         };
         if (mode == ScreenMode::Single) {
             return {vp, at(0, 0, top, 240), Rect{0, 0, 0, 0}};
+        }
+        if (mode == ScreenMode::SingleBottom) {
+            return {vp, Rect{0, 0, 0, 0}, at(0, 0, 320, 240)};
         }
         if (mode == ScreenMode::Stacked) {
             return {vp, at((canvas_w - top) / 2.0f, 0, top, 240), at((canvas_w - 320.0f) / 2.0f, 240, 320, 240)};

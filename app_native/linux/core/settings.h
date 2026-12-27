@@ -38,7 +38,7 @@ struct Settings {
     std::string lighting_fixup = "auto"; // auto, vs, gs, off
 
     // Presentation & display
-    std::string layout = "stacked";      // stacked, side, large-top
+    std::string layout = "stacked";      // stacked, side, large-top, single
     std::string aspect_ratio = "original"; // original, 4:3, 16:9, 16:10, 21:9, stretch, custom
     int custom_aspect_w = 16;
     int custom_aspect_h = 9;

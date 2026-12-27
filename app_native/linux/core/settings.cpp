@@ -84,7 +84,7 @@ Settings ParseSettings(const KeyValues& values, std::vector<std::string>* warnin
     flag("async_screens", &s.async_screens);
     choice("lighting_fixup", &s.lighting_fixup, {"auto", "vs", "gs", "off"});
 
-    choice("layout", &s.layout, {"stacked", "side", "large-top"});
+    choice("layout", &s.layout, {"stacked", "side", "large-top", "single"});
     choice("aspect_ratio", &s.aspect_ratio, {"original", "4:3", "16:9", "16:10", "21:9", "stretch", "custom"});
     number("custom_aspect_w", &s.custom_aspect_w, 1, 100);
     number("custom_aspect_h", &s.custom_aspect_h, 1, 100);
