@@ -86,3 +86,7 @@ Synthetic profile: run make_linux_screen_program.py /tmp/scr, then Add existing 
 1. A real dump: Add game, Prepare, Launch; send preparation.log and mh4u-linux.log (no game files)
 2. Fix what that shows
 3. Sanitizer run; remaining runtime test failures; presentation (Vulkan vs GL FD interop); packaging
+
+## Heavenfall integration (2026-12-27)
+recomp.json support, automatic install, Update Heavenfall and launch verification are implemented and pass
+synthetic tests. Not tested with game files. See docs/HEAVENFALL_LINUX.md.

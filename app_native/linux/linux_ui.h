@@ -12,6 +12,7 @@
 
 #include "core/game_source.h"
 #include "core/heavenfall.h"
+#include "core/heavenfall_install.h"
 #include "core/installation.h"
 #include "core/preparation.h"
 #include "core/profiles.h"
@@ -46,7 +47,7 @@ struct Requests {
 
 class Ui {
 public:
-    enum class Page { Dashboard, Settings, About };
+    enum class Page { Dashboard, Heavenfall, Settings, About };
     enum class SettingsTab { Graphics, Audio, Controls, Mods, System };
 
     Ui(SDL_Window* window, SDL_Renderer* renderer, Settings* settings, HeavenfallConfig* heavenfall,
@@ -88,6 +89,10 @@ private:
 
     void CheckChosenFiles();
     void StartPreparation();
+    std::filesystem::path UserDir() const;
+    void StartHeavenfall(bool check_upstream, const HeavenfallConfig* config = nullptr);
+    void DrawHeavenfall();
+    void DrawHeavenfallProgress();
     void Browse(std::string* target);
     void Save(Requests* out);
     void BeginSettingsDraft();
@@ -102,6 +107,11 @@ private:
     bool draft_dirty_ = false;
     const AppPaths* paths_;
     Preparation* preparation_;
+    HeavenfallInstaller installer_;
+    HfState hf_last_ = HfState::Idle;
+    HeavenfallConfig hf_draft_, hf_pending_;  // edited on the Heavenfall page; being built
+    bool hf_open_when_done_ = false;          // a first installation opens its menu
+    bool hf_auto_tried_ = false;  // one automatic attempt per run; after that the player asks
     GpuCapabilities caps_;
     Art banner_, logo_;
 

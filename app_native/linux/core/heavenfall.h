@@ -44,7 +44,7 @@ struct HeavenfallStatus {
 };
 
 struct HeavenfallConfig {
-    bool enabled = false;
+    bool enabled = true;
     bool single_screen = true;       // Heavenfall Single Screen Mode (top screen layout + MH4U_SINGLE_SCREEN)
     std::string hud_scale = "70";    // 50, 60, 70, 80, 90, 100
     std::string source_path;         // path to extracted Heavenfall dir or 4u-heavenfall-mod-beta-main.zip

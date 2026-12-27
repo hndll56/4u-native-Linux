@@ -1,5 +1,7 @@
 #include "core/preparation.h"
 
+#include "core/process.h"
+
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
@@ -207,6 +209,7 @@ void Preparation::Run(const PrepareRequest& request) {
 bool Preparation::Recompile(const PrepareRequest& request, const fs::path& out, std::string* error) {
     const fs::path script = request.tools / "build_game.py";
     std::error_code ec;
+    if (!request.log_file.empty()) std::ofstream(request.log_file, std::ios::trunc);
     if (!fs::is_regular_file(script, ec)) {
         *error = "build_game.py was not found in " + request.tools.string() + " (set the tools folder in Settings)";
         return false;
@@ -220,83 +223,8 @@ bool Preparation::Recompile(const PrepareRequest& request, const fs::path& out, 
     }
     if (!request.compiler.empty()) args.insert(args.end(), {"--cc", request.compiler});
     if (request.fetch_compiler) args.push_back("--fetch-compiler");
-    std::vector<char*> argv;
-    for (std::string& a : args) argv.push_back(a.data());
-    argv.push_back(nullptr);
-
-    int pipe_fd[2];
-    if (::pipe2(pipe_fd, O_CLOEXEC) != 0) {
-        *error = std::string("pipe: ") + std::strerror(errno);
-        return false;
-    }
-    posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
-    posix_spawn_file_actions_adddup2(&actions, pipe_fd[1], 1);
-    posix_spawn_file_actions_adddup2(&actions, pipe_fd[1], 2);
-    posix_spawnattr_t attr;
-    posix_spawnattr_init(&attr);
-    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);  // (its own group: cancelling ends the compilers too)
-    posix_spawnattr_setpgroup(&attr, 0);
-    pid_t child = 0;
-    const int spawned = ::posix_spawnp(&child, argv[0], &actions, &attr, argv.data(), environ);
-    posix_spawn_file_actions_destroy(&actions);
-    posix_spawnattr_destroy(&attr);
-    ::close(pipe_fd[1]);
-    if (spawned != 0) {
-        ::close(pipe_fd[0]);
-        *error = "cannot run " + request.python + ": " + std::strerror(spawned);
-        return false;
-    }
-    ::fcntl(pipe_fd[0], F_SETFL, O_NONBLOCK);
-
-    std::ofstream log;
-    if (!request.log_file.empty()) log.open(request.log_file, std::ios::trunc);
-    std::string pending, last;
-    auto drain = [&] {
-        char buffer[4096];
-        for (ssize_t n; (n = ::read(pipe_fd[0], buffer, sizeof buffer)) > 0;) {
-            if (log) log.write(buffer, n).flush();
-            pending.append(buffer, static_cast<size_t>(n));
-            for (size_t end; (end = pending.find_first_of("\r\n")) != std::string::npos; pending.erase(0, end + 1)) {
-                if (end > 0) Line(last = pending.substr(0, end));
-            }
-        }
-    };
-    int status = 0;
-    std::chrono::steady_clock::time_point asked{};
-    for (;;) {
-        pollfd p{pipe_fd[0], POLLIN, 0};
-        ::poll(&p, 1, 100);
-        drain();
-        if (cancel_) {
-            const auto now = std::chrono::steady_clock::now();
-            if (asked == std::chrono::steady_clock::time_point{}) {
-                asked = now;
-                ::kill(-child, SIGTERM);
-            } else if (now - asked > std::chrono::seconds(3)) {
-                ::kill(-child, SIGKILL);
-            }
-        }
-        // (WNOWAIT: the child stays a zombie, so its group id cannot be reused before the group is signalled)
-        siginfo_t info{};
-        if (::waitid(P_PID, child, &info, WEXITED | WNOHANG | WNOWAIT) == 0 && info.si_pid == child) break;
-        if (p.revents & POLLHUP) ::usleep(20000);
-    }
-    if (cancel_) ::kill(-child, SIGKILL);  // (whatever of the group outlived the script)
-    ::waitpid(child, &status, 0);
-    drain();
-    ::close(pipe_fd[0]);
-    if (!pending.empty()) Line(last = pending);
-    if (cancel_) {
-        *error = "cancelled";
-        return false;
-    }
-    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-        *error = "the recompiler failed: " + (last.empty() ? "no output" : last);
-        return false;
-    }
-    return true;
+    if (!request.object_cache.empty()) args.insert(args.end(), {"--object-cache", request.object_cache.string()});
+    return RunProcess(args, cancel_, [this](const std::string& l) { Line(l); }, request.log_file, error);
 }
 
 }  // namespace linux_port

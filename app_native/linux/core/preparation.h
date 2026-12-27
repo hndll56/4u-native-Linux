@@ -23,6 +23,7 @@ struct PrepareRequest {
     bool rebuild_only = false;            // rebuild only code/mh4u_code_native.{so,id} for target_profile_dir
     std::filesystem::path target_profile_dir;
     std::filesystem::path log_file;  // empty: none
+    std::filesystem::path object_cache;  // compiled objects reused by later builds; empty: none
 };
 
 enum class PrepareState { Idle, Running, Done, Failed, Cancelled };

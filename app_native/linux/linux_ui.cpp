@@ -152,6 +152,7 @@ void Ui::Show(Page page) {
     binding_ = -1;
     if (page == Page::Settings && !draft_active_) BeginSettingsDraft();
     if (page == Page::Dashboard) Refresh();
+    if (page == Page::Heavenfall) hf_draft_ = *heavenfall_;
 }
 
 void Ui::ShowSetup() {
@@ -230,8 +231,39 @@ void Ui::Draw(Requests* out, const RuntimeStats& stats, const std::deque<std::st
             setup_ = false;
             page_ = Page::Dashboard;
             notice_ = "The game is ready.";
+            hf_auto_tried_ = false;
         }
         Refresh();
+    }
+    // First launch: a prepared game without a verified Heavenfall gets one (one the player copied in is left).
+    if (!hf_auto_tried_ && heavenfall_->enabled && install_.Ready() && status.state != PrepareState::Running) {
+        hf_auto_tried_ = true;
+        std::error_code ec;
+        const bool by_hand = std::filesystem::is_directory(UserDir() / "load" / "mods" / kHeavenfallModName, ec) &&
+                             !HeavenfallIsManaged(UserDir());
+        RecoverHeavenfall(paths_->profiles / install_.profile.id, UserDir());
+        if (!by_hand && !CheckHeavenfall(paths_->profiles / install_.profile.id, UserDir()).active) {
+            hf_open_when_done_ = !HeavenfallIsManaged(UserDir());
+            StartHeavenfall(false);
+        }
+    }
+    const HfState hf_state = installer_.Status().state;
+    if (hf_state != hf_last_) {
+        hf_last_ = hf_state;
+        hf_scanned_ = false;
+        if (hf_state == HfState::Done) {
+            // The options become the saved ones only once a build with them is installed.
+            const bool enabled = heavenfall_->enabled;
+            *heavenfall_ = hf_pending_;
+            heavenfall_->enabled = enabled;
+            std::string error;
+            if (!SaveHeavenfallConfig(paths_->heavenfall_file, *heavenfall_, &error)) error_ = error;
+            if (hf_open_when_done_) {
+                hf_open_when_done_ = false;
+                Show(Page::Heavenfall);
+                notice_ = "Heavenfall is installed. Choose its features, then press Apply.";
+            }
+        }
     }
 
     BeginFullWindow();
@@ -261,6 +293,7 @@ void Ui::Draw(Requests* out, const RuntimeStats& stats, const std::deque<std::st
     switch (page_) {
     case Page::Dashboard: setup_ ? DrawSetup(status) : DrawDashboard(out, status); break;
     case Page::Settings: DrawSettings(out, stats, errors); break;
+    case Page::Heavenfall: DrawHeavenfall(); break;
     case Page::About: DrawAbout(); break;
     }
     ImGui::EndChild();
@@ -283,6 +316,7 @@ void Ui::DrawSidebar(Requests* out) {
         if (active) ImGui::PopStyleColor(2);
     };
     nav("Dashboard", Page::Dashboard);
+    nav("Heavenfall", Page::Heavenfall);
     nav("Settings", Page::Settings);
     nav("About", Page::About);
 
@@ -300,7 +334,7 @@ void Ui::DrawDashboard(Requests* out, const PrepareStatus& status) {
                     reinterpret_cast<ImTextureID>(logo_.texture), logo_.size);
     ImGui::Spacing();
 
-    const bool busy = status.state == PrepareState::Running;
+    const bool busy = status.state == PrepareState::Running || installer_.Status().state == HfState::Running;
     const float launch_w = std::min(360.0f, width);
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (width - launch_w) * 0.5f);
     ImGui::BeginDisabled(!install_.Ready() || busy);
@@ -314,6 +348,7 @@ void Ui::DrawDashboard(Requests* out, const PrepareStatus& status) {
     ImGui::PopFont();
     theme::PopGoldButton();
     ImGui::EndDisabled();
+    DrawHeavenfallProgress();
     if (!install_.profile.id.empty()) {
         ImGui::TextDisabled("Last played: %s   |   Playtime: %s",
                             install_.profile.last_played.empty() ? "never" : install_.profile.last_played.c_str(),
@@ -387,6 +422,139 @@ void Ui::CheckChosenFiles() {
     check_ok_ = problem.empty() && missing.empty();
 }
 
+std::filesystem::path Ui::UserDir() const {
+    return install_.profile.user_dir.empty() ? paths_->user : install_.profile.user_dir;
+}
+
+void Ui::StartHeavenfall(bool check_upstream, const HeavenfallConfig* config) {
+    if (!install_.Ready() || preparation_->Status().state == PrepareState::Running) return;
+    HfInstallRequest request;
+    request.rom = heavenfall_->rom_path;
+    request.update = heavenfall_->update_rom_path;
+    // the dumps this installation was prepared from
+    std::ifstream in(install_.profile.game_dir / "source.txt");
+    for (std::string line; std::getline(in, line);) {
+        if (line.rfind("base=", 0) == 0) request.rom = line.substr(5);
+        if (line.rfind("update=", 0) == 0) request.update = line.substr(7);
+    }
+    request.source_root = paths_->profiles.parent_path() / "heavenfall-source";
+    request.profile_dir = paths_->profiles / install_.profile.id;
+    request.user_dir = UserDir();
+    request.tools = settings_->tools_dir.empty() ? MH4U_LINUX_TOOLS_DIR : settings_->tools_dir;
+    request.compiler = settings_->compiler;
+    request.fetch_compiler = settings_->fetch_compiler;
+    request.object_cache = paths_->cache / "objects";
+    request.log_file = paths_->prepare_log.parent_path() / "heavenfall.log";
+    request.check_upstream = check_upstream;
+    request.config = config ? *config : *heavenfall_;
+    const HeavenfallConfig building = request.config;  // (may alias hf_pending_)
+    if (installer_.Start(std::move(request))) hf_pending_ = building;
+}
+
+void Ui::DrawHeavenfallProgress() {
+    const HfInstallStatus hf = installer_.Status();
+    if (hf.state == HfState::Running) {
+        ImGui::TextColored(theme::kGoldBright, "Heavenfall %d/%d: %s", hf.step, hf.steps, hf.stage.c_str());
+        ImGui::ProgressBar(-1.0f * static_cast<float>(ImGui::GetTime()), ImVec2(-1.0f, 10.0f), "");
+        if (ImGui::SmallButton("Cancel##heavenfall")) installer_.Cancel();
+        if (!hf.log.empty()) ImGui::TextUnformatted(hf.log.back().c_str());
+    } else if (hf.state == HfState::Done) {
+        Wrapped(theme::kJade, hf.message);
+    } else if (hf.state == HfState::Failed || hf.state == HfState::Cancelled) {
+        Wrapped(theme::kCrimsonBright, "Heavenfall was not installed: " + hf.error +
+                                           ". Any previous installation was kept.");
+        if (ImGui::SmallButton("Retry##heavenfall")) StartHeavenfall(false, &hf_pending_);
+    }
+}
+
+void Ui::DrawHeavenfall() {
+    HeavenfallConfig& c = hf_draft_;
+    ImGui::PushFont(nullptr, 26.0f);
+    ImGui::TextColored(theme::kGoldBright, "Heavenfall");
+    ImGui::PopFont();
+    theme::DrawOrnamentalDivider();
+    if (ImGui::Checkbox("Play with Heavenfall", &heavenfall_->enabled)) {
+        std::string error;
+        if (!SaveHeavenfallConfig(paths_->heavenfall_file, *heavenfall_, &error)) error_ = error;
+    }
+    DrawHeavenfallProgress();
+    const bool busy = installer_.Status().state == HfState::Running ||
+                      preparation_->Status().state == PrepareState::Running;
+
+    ImGui::BeginChild("##hf_options", ImVec2(0.0f, -52.0f));
+    ImGui::BeginDisabled(busy);
+    // a box that means nothing without another option is greyed out
+    auto box = [](const char* label, bool* value, bool usable = true) {
+        ImGui::BeginDisabled(!usable);
+        ImGui::Checkbox(label, value);
+        ImGui::EndDisabled();
+    };
+    auto pick = [](const char* label, std::string* value, std::initializer_list<const char*> choices) {
+        ImGui::SetNextItemWidth(220.0f);
+        if (ImGui::BeginCombo(label, value->c_str())) {
+            for (const char* choice : choices) {
+                if (ImGui::Selectable(choice, *value == choice)) *value = choice;
+            }
+            ImGui::EndCombo();
+        }
+    };
+    ImGui::SeparatorText("Content");
+    box("Layered Gear", &c.layered_equipment);
+    box("Unlock looks by rank", &c.layered_by_rank, c.layered_equipment);
+    box("Rare Materials Exchange", &c.rare_exchange, c.layered_equipment);
+    box("Quality of life", &c.quality_of_life);
+    box("Quest stars", &c.quest_stars);
+    box("Scene skip", &c.scene_skip);
+    box("Skip intro (new character)", &c.skip_intro, c.quality_of_life);
+    ImGui::SeparatorText("Music");
+    box("Jukebox", &c.jukebox, c.quality_of_life);
+    box("Battle music", &c.battle_music, c.quality_of_life && c.jukebox);
+    TextField("MH XX dump (optional)", &c.xx_rom_path, 360.0f);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Browse##xx")) Browse(&c.xx_rom_path);
+    box("MH XX themes", &c.jukebox_xx, c.quality_of_life && c.jukebox && !c.xx_rom_path.empty());
+    ImGui::SeparatorText("Controls");
+    box("Lock-on (L + D-pad up)", &c.lock_on);
+    box("Hold A to gather", &c.hold_a);
+    box("Fast text (hold B)", &c.fast_text);
+    box("Manage equipment at any item box", &c.box_equipment);
+    box("Damage numbers", &c.damage_numbers);
+    int speed = c.camera_speed == 0 ? 10 : c.camera_speed;
+    ImGui::SetNextItemWidth(220.0f);
+    if (ImGui::SliderInt("Camera turn speed (10 = game)", &speed, 10, 50)) c.camera_speed = speed == 10 ? 0 : speed;
+    pick("Camera distance %", &c.camera_distance,
+         {"default", "50", "60", "70", "80", "90", "100", "110", "125", "150", "175", "200"});
+    pick("Button icons", &c.button_icons, {"default", "3ds", "xbox", "xbox_white", "playstation", "playstation_white",
+                                           "steam_deck", "steam_deck_white", "switch", "switch_white"});
+    ImGui::SeparatorText("Screen");
+    box("Single screen", &c.single_screen);
+    pick("HUD size %", &c.hud_scale, {"100", "90", "80", "70", "60", "50"});
+    ImGui::SeparatorText("Cheats");
+    box("Enable cheats", &c.cheats_enabled);
+    Wrapped(theme::kAmber, "Cheats give an unfair advantage: tell other hunters before playing with them online.");
+    ImGui::BeginDisabled(!c.cheats_enabled);
+    box("No bloom or distant blur", &c.cheat_no_bloom_dof);
+    pick("Frame rate", &c.cheat_fps, {"default", "30", "35", "40", "45", "50", "55", "60"});
+    ImGui::SetNextItemWidth(220.0f);
+    ImGui::SliderInt("Field of view (50 = game)", &c.cheat_fov, 30, 90);
+    box("Longer online timeouts", &c.cheat_net_fix);
+    pick("Aspect ratio", &c.cheat_aspect_ratio, {"default", "4:3", "16:10", "16:9", "20:9", "21:9", "32:9"});
+    box("Show weapons' true attack", &c.cheat_raw_unbloat);
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    ImGui::EndChild();
+
+    ImGui::BeginDisabled(busy || !install_.Ready());
+    theme::PushGoldButton();
+    if (ImGui::Button("Apply", ImVec2(160.0f, 38.0f))) StartHeavenfall(false, &hf_draft_);
+    theme::PopGoldButton();
+    ImGui::SameLine();
+    if (ImGui::Button("Update Heavenfall", ImVec2(200.0f, 38.0f))) StartHeavenfall(true, &hf_draft_);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", install_.Ready() ? "Changed options rebuild the game code." : "Set up the game first.");
+}
+
 void Ui::StartPreparation() {
     PrepareRequest request;
     request.game = base_path_;
@@ -395,7 +563,10 @@ void Ui::StartPreparation() {
     request.tools = settings_->tools_dir.empty() ? MH4U_LINUX_TOOLS_DIR : settings_->tools_dir;
     request.compiler = settings_->compiler;
     request.fetch_compiler = settings_->fetch_compiler;
+    // The game's own library is built without the launcher's Heavenfall, which gets a library of its own after.
+    if (HeavenfallIsManaged(paths_->user)) SetHeavenfallInLoadOrder(paths_->user, false);
     if (heavenfall_->enabled) request.mods_user_dir = paths_->user;
+    request.object_cache = paths_->cache / "objects";
     request.log_file = paths_->prepare_log;
     if (!preparation_->Start(request)) error_ = "A preparation is already running.";
 }
@@ -431,7 +602,7 @@ void Ui::DrawSetup(const PrepareStatus& status) {
     for (const std::string& line : check_lines_) Wrapped(check_ok_ ? theme::kJade : theme::kParchment, line);
     if (heavenfall_->enabled) Wrapped(theme::kAmber, "Heavenfall is enabled: its code changes will be compiled in.");
     ImGui::Spacing();
-    ImGui::BeginDisabled(!check_ok_);
+    ImGui::BeginDisabled(!check_ok_ || installer_.Status().state == HfState::Running);
     theme::PushGoldButton();
     if (ImGui::Button("Prepare Game", ImVec2(220.0f, 46.0f))) {
         if (install_.Ready()) ImGui::OpenPopup("Replace installation?");
@@ -776,15 +947,22 @@ void Ui::DrawTabMods() {
     ImGui::Checkbox("Enable Heavenfall Mod Integration", &hf.enabled);
     HelpTooltip("Activates Heavenfall runtime settings (including Single-Screen mode) and load_order.txt management.");
     ImGui::SameLine();
-    ImGui::Checkbox("Single-Screen Mode", &hf.single_screen);
-    HelpTooltip("Frames only the top gameplay screen and enables MH4U_SINGLE_SCREEN=1 so touch-screen menus render on top.");
+    if (ImGui::Button("Open Heavenfall menu")) Show(Page::Heavenfall);
 
-    ImGui::TextWrapped("Install: copy the HeavenfallBeta folder to %s",
+    ImGui::TextWrapped("Installed automatically once the game is set up. A HeavenfallBeta folder you copy into "
+                       "%s yourself is left as it is.",
                        (paths_->user / "load" / "mods").string().c_str());
     if (ImGui::Button("Check again")) hf_scanned_ = false;
     TextField("Update CIA for rebuilding", &hf.update_rom_path, 400.0f);
     ImGui::SameLine();
     if (ImGui::SmallButton("Browse##hfupd")) Browse(&hf.update_rom_path);
+
+    ImGui::SeparatorText("Automatic installation");
+    ImGui::BeginDisabled(!install_.Ready() || installer_.Status().state == HfState::Running ||
+                         preparation_->Status().state == PrepareState::Running);
+    if (ImGui::Button("Update Heavenfall", ImVec2(220.0f, 34.0f))) StartHeavenfall(true);
+    ImGui::EndDisabled();
+    DrawHeavenfallProgress();
 
     // One-click Rebuild Code Library for the selected profile
     const PrepareStatus pstat = preparation_->Status();
@@ -792,13 +970,15 @@ void Ui::DrawTabMods() {
     ImGui::SeparatorText("Rebuild Game Code Library");
     const std::string active_id = install_.profile.id;
     if (active_id.empty()) ImGui::TextDisabled("Set up the game first.");
-    ImGui::BeginDisabled(busy || active_id.empty() || hf.update_rom_path.empty());
+    // (the launcher's own Heavenfall is built by the button above, into its own library)
+    ImGui::BeginDisabled(busy || active_id.empty() || hf.update_rom_path.empty() || HeavenfallIsManaged(UserDir()));
     theme::PushGoldButton();
     if (ImGui::Button("Rebuild Code Library (with active mods)", ImVec2(320.0f, 34.0f))) {
         std::string serr;
         SaveHeavenfallConfig(paths_->heavenfall_file, hf, &serr);
         PrepareRequest req;
         req.rebuild_only = true;
+        req.object_cache = paths_->cache / "objects";
         req.target_profile_dir = paths_->profiles / active_id;
         req.update = hf.update_rom_path;
         req.profiles = paths_->profiles;

@@ -19,6 +19,7 @@
 #include "config.h"
 #include "core/graphics_config.h"
 #include "core/heavenfall.h"
+#include "core/heavenfall_install.h"
 #include "core/launch.h"
 #include "gpu/native/native_gpu.h"
 #include "graphics_pipeline.h"
@@ -43,7 +44,7 @@ constexpr const char* kUsage =
     "       mh4u-linux GAME --code LIB [options]      run a game folder directly\n"
     "  --user DIR       saves (direct runs)\n"
     "  --gpu NAME       native-display or null-display\n"
-    "  --page NAME      start on dashboard, setup, settings, mods, or about\n"
+    "  --page NAME      start on dashboard, setup, settings, mods, heavenfall, or about\n"
     "  --frames N       quit after N frames (a running game: screen updates)\n"
     "  --screenshot F   save the window as PNG when --frames is reached\n"
     "  F11 fullscreen. Esc: in-game menu.\n";
@@ -228,11 +229,13 @@ int main(int argc, char** argv) {
         if (args.page == "setup") ui.ShowSetup();
         else if (args.page == "settings") ui.Show(Ui::Page::Settings);
         else if (args.page == "about") ui.Show(Ui::Page::About);
+        else if (args.page == "heavenfall") ui.Show(Ui::Page::Heavenfall);
         else if (args.page == "mods") ui.ShowSettingsTab(Ui::SettingsTab::Mods);
 
         bool playing = false, menu = false, touching = false, running = true;
         const bool direct = !args.game.empty();
         std::string active_profile_id;
+        bool heavenfall_active = false;
         Uint64 session_started_at = 0;
 
         linux_port::ScreenTarget top, bottom;
@@ -258,9 +261,23 @@ int main(int argc, char** argv) {
             linux_port::Settings effective = settings;
             if (!args.gpu.empty()) effective.gpu = args.gpu;
             std::string error;
-            const auto hf_st = linux_port::DetectHeavenfall(heavenfall, paths.user);
-            linux_port::ApplyHeavenfallRuntimeEnv(heavenfall, hf_st.mod_installed || heavenfall.single_screen);
-            const auto runtime_args = linux_port::LaunchArgs(profile, effective, paths.user, has_audio, &error);
+            linux_port::Profile run = profile;
+            const auto user = profile.user_dir.empty() ? paths.user : profile.user_dir;
+            const auto hf = linux_port::PrepareHeavenfallLaunch(heavenfall, paths.profiles / profile.id, user);
+            heavenfall_active = hf.active;
+            if (hf.active) run.code_lib = hf.code_lib;
+            // A mod folder the player copied in themselves is the runtime's to load, as before.
+            std::error_code mod_ec;
+            if (!hf.active && heavenfall.enabled && !linux_port::HeavenfallIsManaged(user) &&
+                std::filesystem::is_directory(user / "load" / "mods" / linux_port::kHeavenfallModName, mod_ec)) {
+                heavenfall_active = linux_port::DetectHeavenfall(heavenfall, user).mod_enabled_in_order;
+                linux_port::ApplyHeavenfallRuntimeEnv(heavenfall, heavenfall_active);
+                Log("heavenfall: hand-installed folder, not verified by the launcher");
+            } else {
+                Log(hf.active ? "heavenfall: loading verified mod with code library " + run.code_lib.string()
+                              : "heavenfall: not loaded: " + hf.reason);
+            }
+            const auto runtime_args = linux_port::LaunchArgs(run, effective, paths.user, has_audio, &error);
             {
                 std::lock_guard lock(g_log_mutex);
                 g_errors.clear();
@@ -343,7 +360,7 @@ int main(int argc, char** argv) {
             stats.session_seconds = playing ? static_cast<int>((SDL_GetTicks() - session_started_at) / 1000ULL) : 0;
 
             const linux_port::Screens screens = playing ? session.Latest() : linux_port::Screens{};
-            const bool single_screen_active = heavenfall.enabled && heavenfall.single_screen;
+            const bool single_screen_active = playing && heavenfall_active && heavenfall.single_screen;
             const linux_port::ScreenMode mode = single_screen_active          ? linux_port::ScreenMode::Single
                                                 : settings.layout == "side"   ? linux_port::ScreenMode::Side
                                                 : settings.layout == "large-top" ? linux_port::ScreenMode::LargeTop

@@ -73,6 +73,7 @@ sys.path.insert(0, HERE)
 
 import code_mods  # noqa: E402
 import build_function_table  # noqa: E402
+import build_tuning  # noqa: E402
 import codebin2elf  # noqa: E402
 import exheader as exh  # noqa: E402
 import extract_ncch  # noqa: E402
@@ -82,13 +83,16 @@ import pica_native  # noqa: E402
 import recompile  # noqa: E402
 import version_map  # noqa: E402
 from recomp import build as rbuild  # noqa: E402
+from recomp import objcache  # noqa: E402
 from recomp.analysis import Image  # noqa: E402
+from recomp.jobs import configure as configure_jobs, own_peak_mb  # noqa: E402
 
 # What a code library's code depends on (code_library_id): the translator, the runtime it is compiled with and the tables of
 # config/ it is translated with (functions, hook points, tunables). A change to any of them makes a library of another kind,
 # whatever the game: every player makes theirs again, and the native app (GameFolderActivity) says so before it starts.
 ID_FILES = ["tools/recompile.py", "tools/build_function_table.py", "tools/recomp/analysis.py", "tools/recomp/arm.py",
             "tools/recomp/build.py", "tools/recomp/emit.py", "tools/recomp/insn.py", "tools/recomp/thumb.py",
+            "tools/recomp/units.py",
             "tools/recomp/runtime/recomp.h", "tools/recomp/runtime/rc_dll.c", "tools/recomp/runtime/android/fenv.h",
             "tools/recomp/runtime/android/math.h", "tools/recomp/runtime/android/string.h", "config/functions.tsv",
             "tools/pica_native.py", "tools/romfs_image.py", "tools/recomp/runtime/pica_native.h",
@@ -111,6 +115,33 @@ def code_library_id(native: bool = True, deterministic: bool = False, root: str 
     if linux:
         h.update(b"\0" + LINUX_TARGET.encode())
     return h.hexdigest()[:16]
+
+
+def android_object_flags(opt: str = "O1", native: bool = True, deterministic: bool = False) -> list[str]:
+    """The flags the Android library's units are compiled with by Zig (the phone's compiler), as the objects' cache keys
+    them (recomp/build.py `build`, which key_flags the same way): the folders' paths are taken out, the build's own
+    source folder is `<src>` and the runtime's is `<runtime>`. tests/test_objects_key.py compares them with a real
+    build's, so a flag added to the build is not forgotten here."""
+    defines = rbuild.native_defines(native, deterministic) or ["RC_PAGED"]
+    flags = [f"-{opt}", *rbuild.BASE_FLAGS, "-I<src>", *[f"-D{d}" for d in defines],
+             "-target", "aarch64-linux-android", "-nostdlibinc", "-isystem", rbuild.ANDROID_INCLUDE, "-fvisibility=hidden"]
+    return [f.replace(rbuild.RUNTIME, "<runtime>").replace("\\", "/") for f in flags]   # ("/" whatever machine asks)
+
+
+def objects_key(opt: str = "O1", native: bool = True, deterministic: bool = False) -> str:
+    """16 hex digits: what the objects' cache keys every unit by apart from its C (recomp/objcache.py `key`): the
+    compile flags, the compiler (the Zig the phone's builder carries, ZIG_VERSION) and the runtime's headers. A release
+    with the same key as the one installed finds every unchanged unit in the player's cache; another key makes a build
+    from zero. Computed without building: the phone's release workflow publishes it (heavenfall/tools/make_build_json.py)
+    and the builder records it beside its library (key_path)."""
+    key = objcache.key("", b"", [], android_object_flags(opt, native, deterministic), f"zig {ZIG_VERSION}",
+                       objcache.headers_id(rbuild.RUNTIME))
+    return key[:16]
+
+
+def key_path(library: str) -> str:
+    """The objects' key file beside a library: libmh4u_code.so -> libmh4u_code.key (the phone's builder writes it)."""
+    return os.path.splitext(library)[0] + ".key"
 
 
 # The PC app's library (--pc, MH4U.exe on Windows x64): what it is built for, hashed into its id (a change here makes every
@@ -355,6 +386,12 @@ def check_version(header: exh.ExHeader, code: bytes, versions_path: str | None =
     return None
 
 
+def same_version(a: dict | None, b: dict | None) -> bool:
+    """Two entries of config/versions.json name the same version (each caller may have read the file itself)."""
+    return a is b or (a is not None and b is not None
+                      and a.get("key") == b.get("key") and a.get("name") == b.get("name"))
+
+
 def buildable(version: dict) -> bool:
     """The tables are for the target version; another one needs its shifts (tools/version_map.py)."""
     return bool(version.get("target") or version.get("shifts"))
@@ -378,6 +415,51 @@ def translate_tables(version: dict, entries: dict, hooks: dict, tunables: dict) 
                                      + [f"tunable 0x{a:08x}" for a in missing_tunables])
                          + f" ({version['shifts']}; rebuild it with tools/version_map.py)")
     return entries, hooks, tunables
+
+
+def check_app_addresses(args, version: dict | None, header: exh.ExHeader, reference: bytes | None, code: bytes,
+                        hooks: dict, tunables: dict, mod_header: exh.ExHeader | None = None) -> dict[int, int]:
+    """A code mod with its own exheader, made from this dump's version (`reference`, its unmodified code laid out by
+    `header`), must keep every address the port uses where that version has it (game_version.place_check): otherwise
+    the port would read, call and hook other things, and the build stops naming them. One of the port's own addresses
+    the mod moved whole into its own memory (`mod_header` maps it) is followed instead: returned as {the version's
+    address: the mod's}, for the library's table (carried_table)."""
+    if reference is None:
+        print("  (the mod's code is made from another version than this dump's: the port's addresses in it aren't "
+              "checked)")
+        return {}
+    target = version or {"target": True}
+    try:
+        functions = game_version.functions_here(target, build_function_table.read_tsv(args.functions))
+        port = game_version.load_port_addresses(args.port_addresses)
+        wanted = game_version.app_addresses(target, port, hooks, tunables)
+        carriable = set(a for a, name in wanted if not name.startswith(("hook ", "tunable ")))
+    except (OSError, KeyError, ValueError) as e:
+        raise SystemExit(f"the port's addresses can't be read: {e}") from None
+    own = game_version.own_memory(header, mod_header) if mod_header is not None else None
+    moved, carried = game_version.place_check(reference, code, header, functions, wanted, own, carriable)
+    if moved:
+        raise SystemExit(f"the code mod moved {len(moved)} of the {len(wanted)} addresses the port uses (its code "
+                         "would read, call and hook other things there): " + "; ".join(moved))
+    for a, new, name in carried:
+        print(f"  the code mod moved the port's {name} from 0x{a:08X} to 0x{new:08X} (every word of the game's code "
+              "that held it holds that): the library uses the mod's")
+    game = target.get("name", "the game")
+    print(f"  the {len(wanted) - len(carried)} other addresses the port uses are where {game} has them in the mod's "
+          "code" if carried else f"  the {len(wanted)} addresses the port uses are where {game} has them in the "
+          "mod's code")
+    return {a: new for a, new, _ in carried}
+
+
+def carried_table(table: list[tuple[int, int]], port: list[tuple[int, str]],
+                  carried: dict[int, int]) -> list[tuple[int, int]]:
+    """The library's (USA v1.3.0 address, this build's) pairs with the mod's moves (`carried`, by this version's
+    address) in them. A USA v1.3.0 library has no table (`table` empty): with a move it gets one with every port
+    address, the others as they are (the runtime takes an address a table lacks for unknown)."""
+    if not carried:
+        return table
+    pairs = table or [(a, a) for a, _ in port]
+    return sorted(set((usa, carried.get(here, here)) for usa, here in pairs))
 
 
 def mod_folders(args, program_id: int) -> list[str]:
@@ -427,7 +509,9 @@ def compile_library(args, out: str, program_id: int, modes: list[str]) -> tuple[
     if args.linux and rbuild.is_zig(cc):   # (Zig without a target compiles for this machine's own CPU)
         flags += ["-target", "x86_64-linux-gnu"]
     lib = rbuild.build(out, args.jobs, args.opt, modes or ["RC_PAGED"], os.path.join(folder, name),
-                       [rbuild.DLL_GLUE], cc=cc, extra_flags=flags, android=args.android)
+                       [rbuild.DLL_GLUE], cc=cc, extra_flags=flags, android=args.android,
+                       tuning=build_tuning.load(getattr(args, "tuning", build_tuning.PATH), "pc" if args.pc else None),
+                       cache_dir=getattr(args, "object_cache", None), jobs_by_memory=getattr(args, "jobs_by_memory", False))
     if args.linux:
         problems = linux_library_problems(lib)
         if problems:
@@ -497,7 +581,21 @@ def main(argv=None) -> int:
     # translation an earlier run made from the same dump, code mods and tools, which phone_build.py checks; only the
     # compile and the link are done, from the objects that are still missing)
     ap.add_argument("--compile-only", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--tuning", default=build_tuning.PATH,
+                    help="the build's numbers: the memory of a compile job, the units' size, the space (config/"
+                         "build_tuning.json)")
+    ap.add_argument("--object-cache", metavar="DIR",
+                    help="keep every compiled object in DIR, found again by its C, flags and compiler: a later build "
+                         "(another mod version too) compiles only the units that changed")
+    ap.add_argument("--jobs-by-memory", action="store_true",
+                    help="-j is a ceiling: as many compiles at once as the memory available holds (config/"
+                         "build_tuning.json's compile job), fewer while the build runs if it drops")
     args = ap.parse_args(argv)
+    try:
+        tuning = build_tuning.load(args.tuning, "pc" if args.pc else None)
+    except build_tuning.TuningError as e:
+        raise SystemExit(str(e)) from None
+    configure_jobs(tuning)   # (recomp/jobs.py reads compile.crash_retries from it)
     if args.pc and args.android:
         ap.error("--pc and --android are two different apps' libraries: one at a time")
     if args.linux and (args.pc or args.android):
@@ -545,6 +643,7 @@ def main(argv=None) -> int:
     with open(os.path.join(dump_dir, "exheader.bin"), "rb") as f:
         exheader_bytes = f.read()
     header = exh.parse(exheader_bytes)
+    dump_header = header
     with open(os.path.join(dump_dir, "code.bin"), "rb") as f:
         code = codebin2elf.load_code(header, f.read())
     versions = game_version.load_versions(args.versions)
@@ -567,6 +666,7 @@ def main(argv=None) -> int:
     used, changes_code = [], False
     unmodded_code = code
     mod_code = None          # a code mod's exheader.bin and the version its code is made from
+    manifest = None          # what that mod says of its own code (code_mods.MANIFEST)
     folders = mod_folders(args, program_id)
     if folders:
         for kind, a, b in code_mods.code_conflicts([code_mods.describe_mod(os.path.dirname(f), os.path.basename(f))
@@ -587,7 +687,7 @@ def main(argv=None) -> int:
             used.append(override[0])
         if used:
             print("code mods: " + ", ".join(used))
-            if mod_code is not None and mod_code.version is not version:
+            if mod_code is not None and not same_version(mod_code.version, version):
                 print(f"  the mod's code is made from {mod_code.version['name']} ({mod_code.version.get('key')}), "
                       "not from this dump's version: the library is made with that version's addresses")
             else:
@@ -607,7 +707,7 @@ def main(argv=None) -> int:
             code = modded
         if mod_code is not None:
             header = mod_code.header
-            if mod_code.version is not version:
+            if not same_version(mod_code.version, version):
                 unmodded_code = None   # (another version's code: no bytes of it to compare the mod's with)
                 version = mod_code.version
                 if not buildable(version):
@@ -618,6 +718,20 @@ def main(argv=None) -> int:
                 start, end = mod_code.extension
                 print(f"  the mod's code past the game's data: 0x{start:08X}-0x{end:08X} (0x{end - start:X} bytes), "
                       "recompiled where the code reaches it")
+            path = code_mods.manifest_path(folders)
+            if path:
+                try:
+                    manifest = code_mods.load_manifest(path, program_id, code, mod_code.extension)
+                except code_mods.ModError as e:
+                    print(f"  warning: {e}: it is not used (the mod's code is recompiled where the code reaches it, "
+                          "and its functions that only a pointer reaches run in the interpreter)")
+                else:
+                    print(f"  the mod names its own code ({code_mods.MANIFEST}): "
+                          + (", ".join(f"0x{s:08X}-0x{e:08X}" for s, e in manifest.ranges) or "none past its data")
+                          + f", {len(manifest.entries)} entry points")
+                    for p in manifest.packs:
+                        print(f"  its pack {p.file}, which its code loads at 0x{p.address:08X} "
+                              f"(0x{len(p.data):X} bytes): {len(p.entries)} entry points, recompiled at that address")
 
     out = os.path.join(args.out, "recomp")
     print("recompiling (a couple of minutes)")
@@ -628,7 +742,7 @@ def main(argv=None) -> int:
     # a code mod's new code in the read-only data (some mods put their routines there, which only an
     # emulator runs as it is): the runs of bytes the mod changed there, 16 bytes or longer, may hold code
     extra_code = []
-    if changes_code and unmodded_code is not None:
+    if changes_code and unmodded_code is not None and manifest is None:   # (a mod's manifest names all its code)
         ro_start = header.ro.address - header.text.address
         ro_end = ro_start + header.ro.padded_size  # (the padding after it too: a mod may put code there)
         run = None
@@ -643,12 +757,21 @@ def main(argv=None) -> int:
         if extra_code:
             print(f"  the code mod changes {len(extra_code)} stretches of the read-only data that may hold code: "
                   "recompiled too where the code reaches them")
-    if mod_code is not None and mod_code.extension:
+    if manifest is not None:
+        extra_code += manifest.ranges
+    elif mod_code is not None and mod_code.extension:
         extra_code.append(mod_code.extension)
-    img = Image(code, header.text.address, size, extra_code)
+    # (a branch of the mod's into code nothing above names, a "code cave" in the data, runs in the interpreter)
+    img = Image(code, header.text.address, size, extra_code, interpret_outside=changes_code,
+                regions=[(p.address, p.data) for p in manifest.packs] if manifest is not None else None)
     entries, hooks, tunables = translate_tables(
         version or {}, recompile.load_entries(args.functions, [args.extra] if args.extra else []),
         recompile.load_hooks(args.hooks), recompile.load_tunables(args.tunables))
+    if manifest is not None:    # (the mod's own addresses: no version's shifts apply to them)
+        entries = {**entries, **manifest.all_entries()}
+    carried = {}
+    if mod_code is not None:
+        carried = check_app_addresses(args, version, dump_header, unmodded_code, code, hooks, tunables, mod_code.header)
     if changes_code:
         # (what of the code the port hooks, tunes or calls the mod changed: those features may not work with it)
         reference = unmodded_code if unmodded_code is not None else game_version.reference_code(
@@ -667,21 +790,32 @@ def main(argv=None) -> int:
                       "work with it")
     segs = [(header.ro.address, header.ro.size), (header.data.address, header.data.size)]
     res = recompile.recompile(img, entries, out, data_segments=segs, title_id=program_id,
-                              hooks=hooks, tunables=tunables, log=lambda m: print(m, flush=True))
+                              hooks=hooks, tunables=tunables, log=lambda m: print(m, flush=True),
+                              unit_bytes=build_tuning.unit_bytes(tuning), keep_functions=False)
     print(f"{res['report']['functions']} functions, {res['report']['hook_points']} hook points")
+    peak = own_peak_mb()   # (the translation's: the compiles are processes of their own; config/build_tuning.json)
+    if peak:
+        print(f"translation: peak memory {peak:.0f} MB (translation.peak_mb {tuning['translation']['peak_mb']})")
     for p in res["problems"]:
         print(f"  warning: {p}")
     # what the runtime is told about the game version (beside the recompiled code, which recompile() keeps clean)
     try:
-        table = game_version.port_table(version or {"target": True},
-                                        game_version.load_port_addresses(args.port_addresses))
+        port = game_version.load_port_addresses(args.port_addresses)
+        table = carried_table(game_version.port_table(version or {"target": True}, port), port, carried)
     except game_version.VersionError as e:
         raise SystemExit(str(e)) from None
+    if carried:     # (in the report too, beside the recompiler's numbers)
+        names = dict(port)
+        with open(os.path.join(out, "report.txt"), "a") as f:
+            for a, new in sorted(carried.items()):
+                f.write(f"moved by the mod: {names.get(a, '?')} 0x{a:08x} -> 0x{new:08x}\n")
     ext = game_version.extension_crc(code, header.text.address, mod_code.extension if mod_code else None)
+    packs = [game_version.pack_record(p.file, p.data) for p in manifest.packs] if manifest is not None else []
     with open(os.path.join(out, "src", game_version.SOURCE_NAME), "w", encoding="ascii", newline=chr(10)) as f:
         f.write(game_version.version_source((version or {}).get("key", "unknown"),
-                                            code_library_id(args.native, args.deterministic, pc=args.pc, linux=args.linux), table, ext))
-    if table:
+                                            code_library_id(args.native, args.deterministic, pc=args.pc, linux=args.linux), table, ext,
+                                            packs))
+    if table and not carried:
         print(f"game version {version.get('key')}: {len(table)} of the port's addresses moved to it")
 
     # the game's geometry shaders as C beside the recompiled code (a stale file from an earlier build goes)

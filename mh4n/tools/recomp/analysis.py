@@ -3,13 +3,18 @@ targets (local label vs tail call), resolve jump tables, and grow the function s
 newly discovered call targets."""
 from __future__ import annotations
 
+import dataclasses
 import re
 import struct
+from array import array
 from dataclasses import dataclass, field
 
 from .arm import ArmTranslator
 from .insn import (AL, B, BL, ICALL, IJUMP, JTAB, OP, RET, SVC, TRAP, Insn, ror32)
 from .thumb import ThumbTranslator
+
+KINDS = (OP, B, BL, RET, IJUMP, ICALL, JTAB, SVC, TRAP)     # an analysed function's shapes: the kind's index
+KIND_INDEX = {k: i for i, k in enumerate(KINDS)}
 
 MOV_LR_PC = 0xE1A0E00F
 VEC_BITS = 0x00370000            # FPSCR LEN + STRIDE
@@ -19,36 +24,61 @@ def is_vmsr_fpscr(ins: Insn) -> bool:
     return ins.mode == "arm" and ins.kind == OP and (ins.word & 0x0FFF0FFF) == 0x0EE10A10
 MAX_INSNS_PER_FUNCTION = 200_000
 MAX_JUMP_TABLE = 4096
+OPEN_TABLE_REACH = 0x10000      # how far from the jump a case of a table with no known bound may be
 
 
 class Image:
     """The program image: `code` holds text|ro|data contiguously from `base`."""
 
     def __init__(self, code: bytes, base: int, text_size: int,
-                 extra_code: list[tuple[int, int]] | None = None):
+                 extra_code: list[tuple[int, int]] | None = None, interpret_outside: bool = False,
+                 regions: list[tuple[int, bytes]] | None = None):
         self.code, self.base, self.text_size = code, base, text_size
         self.text_end = base + text_size
+        # (address, bytes) outside the program that hold code too: a code mod's packs, which its own loader reads
+        # into the heap at run time (code_mods.Pack). Their ranges count as extra_code.
+        self.regions = sorted(regions or [])
         # [start, end) ranges past the text that hold code too: a code mod's new code in the read-only
-        # data (tools/build_game.py finds them from the bytes the mod changes). Only code reached from an
-        # entry point is decoded there, as in the text.
-        self.extra_code = sorted(extra_code or [])
+        # data (tools/build_game.py finds them from the bytes the mod changes), or the code a mod names in
+        # its recomp.json. Only code reached from an entry point is decoded there, as in the text.
+        self.extra_code = sorted((extra_code or []) + [(a, a + len(b)) for a, b in self.regions])
+        # A code mod may put routines elsewhere in the data (a "code cave") and branch to them from its code.
+        # When this is set, a branch or a switch case there is a tail call that runs in the interpreter (as
+        # any address with no recompiled code does) instead of a trap. Off for the game's own code.
+        self.interpret_outside = interpret_outside
 
     def read32(self, a: int) -> int | None:
         off = a - self.base
         if 0 <= off <= len(self.code) - 4 and not a & 3:
             return struct.unpack_from("<I", self.code, off)[0]
-        return None
+        return self._region_read(a, "<I") if self.regions and not a & 3 else None
 
     def read16(self, a: int) -> int | None:
         off = a - self.base
         if 0 <= off <= len(self.code) - 2 and not a & 1:
             return struct.unpack_from("<H", self.code, off)[0]
+        return self._region_read(a, "<H") if self.regions and not a & 1 else None
+
+    def _region_read(self, a: int, fmt: str) -> int | None:
+        size = struct.calcsize(fmt)
+        for start, data in self.regions:
+            if start <= a and a + size <= start + len(data):
+                return struct.unpack_from(fmt, data, a - start)[0]
         return None
 
     def in_text(self, a: int) -> bool:
         if self.base <= a < self.text_end:
             return True
+        return self.in_extra(a)
+
+    def in_extra(self, a: int) -> bool:
         return any(s <= a < e for s, e in self.extra_code)
+
+    def interpreted(self, a: int, mode: str) -> bool:
+        """`a` is code a mod put outside what is recompiled, which the interpreter runs (interpret_outside): an
+        instruction of `mode` in the program's data, outside the text and extra_code."""
+        return (self.interpret_outside and self.base <= a < self.base + len(self.code) and not self.in_text(a)
+                and not a & 1 and not (mode == "arm" and a & 3))
 
 
 @dataclass
@@ -62,11 +92,48 @@ class Function:
     ijump_targets: dict[int, list[int]] = field(default_factory=dict)  # local computed-jump targets
     fall_tail: dict[int, int] = field(default_factory=dict)
     jtabs: dict[int, list[int]] = field(default_factory=dict)
+    open_jtabs: set[int] = field(default_factory=set)      # tables with no known bound (Analyzer.open_table)
     calls: set[tuple[int, str]] = field(default_factory=set)
     problems: list[str] = field(default_factory=list)
     vector_insns: int = 0                                  # instructions run in short-vector mode
     mret: bool = False                                     # returns into its caller's continuations
     mret_calls: dict[int, list[int]] = field(default_factory=dict)  # BL -> continuation addresses
+    far: frozenset[int] = frozenset()                      # Thumb `bl`s that are jumps (Analyzer._far_jumps): own copies
+    # Once analysed (let_go), `insns` is empty: the function keeps its instructions' addresses (in order), what
+    # code_cover() reads of each (shapes: kind, condition, size), their vector lengths where not 0, the literals they
+    # load and the analyser's record of changes; Analyzer.instructions() decodes them again for its C.
+    addrs: array | None = None
+    shapes: array | None = None
+    vecs: dict[int, int] | None = None
+    literals: array | None = None
+    changes: dict | None = None
+
+    def let_go(self, changes: dict) -> None:
+        """Keep the addresses and shapes of the decoded instructions, not the instructions (a whole game's are over a
+        GB with their C)."""
+        insns = self.insns
+        order = sorted(insns)
+        self.addrs = array("I", order)
+        self.shapes = array("H", [KIND_INDEX[i.kind] | i.cond << 4 | (i.size == 4) << 8 for i in map(insns.get, order)])
+        self.vecs = {a: i.vec for a, i in insns.items() if i.vec} or None
+        self.literals = array("I", [i.literal for i in insns.values() if i.literal is not None])
+        self.changes = changes
+        self.insns = {}
+
+    def shaped(self):
+        """The instructions as code_cover() reads them: address, size, kind (with what the analysis changed in it since,
+        Analyzer.changes) and condition; once let go, one view reused for each (valid until the next)."""
+        if self.addrs is None:
+            yield from self.insns.values()
+            return
+        view = Insn(0, 0, 0, self.mode)
+        vecs = self.vecs or {}
+        for a, s in zip(self.addrs, self.shapes):
+            view.addr, view.size, view.kind, view.cond = a, 4 if s >> 8 else 2, KINDS[s & 15], s >> 4 & 15
+            change = self.changes.get((a, self.mode, vecs.get(a, 0))) if self.changes and a not in self.far else None
+            if change and "kind" in change:
+                view.kind = change["kind"]
+            yield view
 
 
 class Analyzer:
@@ -74,25 +141,64 @@ class Analyzer:
         self.img = img
         self.arm = ArmTranslator(img.read32)
         self.thumb = ThumbTranslator(img.read16, img.read32)
-        self._cache: dict[tuple[int, str, int], Insn] = {}
+        # What the analysis changed in decoded instructions (a branch to a bad target or a table with no bound made a
+        # trap, `ldr pc` through an `adr` base made a table), by (address, mode, vector length): every decode of the
+        # instruction has it, so every function that has it does, analysed before or after the change, and so does
+        # its C, decoded again when it is written. (The translator once kept every decoded instruction, shared by the
+        # functions that had it, until the C was written: a game's 3.3 million, 1.5 GB.)
+        self.changes: dict[tuple[int, str, int], dict] = {}
+        # the instructions decoded while one function is analysed (it reads them more than once: the instructions
+        # before a jump, its body's own when it is done); each its one object, as the analysis may change it
+        self._recent: dict[tuple[int, str, int], Insn] = {}
+
+    def clear_cache(self) -> None:
+        """The last function's decoded instructions go (once the analysis is over)."""
+        self._recent = {}
+
+    def _decoded(self, addr: int, mode: str, vec: int) -> Insn:
+        """A new decode of the instruction, with what the analysis changed in it (changes)."""
+        if mode == "arm":
+            w = self.img.read32(addr)
+            if w is None or not self.img.in_text(addr):
+                ins = Insn(addr, 4, 0, "arm", kind=TRAP, imm=2, trap_reason="outside text")
+            else:
+                ins = self.arm.decode(addr, w, vec)
+        else:
+            if not self.img.in_text(addr):
+                ins = Insn(addr, 2, 0, "thumb", kind=TRAP, imm=2, trap_reason="outside text")
+            else:
+                ins = self.thumb.decode(addr)
+        ins.vec = vec
+        change = self.changes.get((addr, mode, vec))
+        if change:
+            for name, value in change.items():
+                setattr(ins, name, list(value) if isinstance(value, list) else value)
+        return ins
 
     def decode(self, addr: int, mode: str, vec: int = 0) -> Insn:
         key = (addr, mode, vec)
-        ins = self._cache.get(key)
+        ins = self._recent.get(key)
         if ins is None:
-            if mode == "arm":
-                w = self.img.read32(addr)
-                if w is None or not self.img.in_text(addr):
-                    ins = Insn(addr, 4, 0, "arm", kind=TRAP, imm=2, trap_reason="outside text")
-                else:
-                    ins = self.arm.decode(addr, w, vec)
-            else:
-                if not self.img.in_text(addr):
-                    ins = Insn(addr, 2, 0, "thumb", kind=TRAP, imm=2, trap_reason="outside text")
-                else:
-                    ins = self.thumb.decode(addr)
-            self._cache[key] = ins
+            ins = self._recent[key] = self._decoded(addr, mode, vec)
         return ins
+
+    def _change(self, ins: Insn, **fields) -> None:
+        """Change a decoded instruction, for every function that has it (changes)."""
+        for name, value in fields.items():
+            setattr(ins, name, value)
+        self.changes.setdefault((ins.addr, ins.mode, ins.vec), {}).update(fields)
+
+    def instructions(self, f: Function) -> dict[int, Insn]:
+        """An analysed function's instructions (Function.let_go), decoded again with their C and what the analysis
+        changed in them: when the function's C is written."""
+        vecs = f.vecs or {}
+        out = {}
+        for a in f.addrs:
+            ins = self._decoded(a, f.mode, vecs.get(a, 0))
+            if a in f.far:
+                ins.kind = B
+            out[a] = ins
+        return out
 
     # ── jump tables ──────────────────────────────────────────────────────
     def _cmp_bound(self, ins: Insn, start: int | None = None) -> int | None:
@@ -187,10 +293,26 @@ class Analyzer:
         out = []
         for i in range(n):
             t = self.img.read32(ins.jt_base + 4 * i)
-            if t is None or t & 3 or not self.img.in_text(t):
+            if t is None or t & 3 or not (self.img.in_text(t) or self.img.interpreted(t, "arm")):
                 return None
             out.append(t)
         return out
+
+    def open_table(self, ins: Insn) -> list[int] | None:
+        """`ldr pc, [pc, rI, lsl #2]` whose bound no compare gives: a code mod put a call where the game's `cmp`
+        was, and the called code sets the flags. The table is taken as its words that point at code near the
+        jump, up to the first that doesn't (the code after a table is instructions, which are no such
+        addresses); an index past them runs in the interpreter (emit.py), so a table longer than that only
+        costs speed. Only in a build whose code a mod changes (Image.interpret_outside)."""
+        if ins.jt_kind != "ldrpc":
+            return None
+        out = []
+        for i in range(MAX_JUMP_TABLE):
+            t = self.img.read32(ins.jt_base + 4 * i)
+            if t is None or t & 3 or not self.img.in_text(t) or abs(t - ins.addr) > OPEN_TABLE_REACH:
+                break
+            out.append(t)
+        return out or None
 
     # ── one function ─────────────────────────────────────────────────────
     def analyze(self, entry: int, mode: str, entries: dict[int, str]) -> Function:
@@ -198,6 +320,7 @@ class Analyzer:
         tracked along the way (functions are entered with LEN=STRIDE=0, as the procedure
         call standard requires) so VFP instructions in short-vector code are translated
         with the right element count."""
+        self._recent = {}
         f = Function(entry, mode, mret=self.inline_arg_callee(entry, mode))
         work: list[tuple[int, int]] = [(entry, 0)]
         vec_at: dict[int, int] = {}
@@ -210,7 +333,7 @@ class Analyzer:
                     f.problems.append("instruction limit reached")
                     return f
                 ins = self.decode(a, mode, vec)
-                f.insns[a] = ins
+                f.insns[ins.addr] = ins     # (the instruction's own int as the key: `a`, an equal one, is not kept)
                 vec_at[a] = vec
                 succ: list[int] = []
                 cont = self._step(f, ins, entries, succ)
@@ -238,8 +361,30 @@ class Analyzer:
             else:
                 if vec_at[a] != vec:
                     f.problems.append(f"conflicting VFP vector length at {a:#x}")
+        if mode == "thumb":
+            self._far_jumps(f, entries)
         f.vector_insns = sum(1 for a, v in vec_at.items() if v)
         return f
+
+    @staticmethod
+    def _far_jumps(f: Function, entries: dict[int, str]) -> None:
+        """GCC's Thumb-1 far jumps: Thumb-1 (ARMv6K) has no long `b`, so GCC branches with `bl` inside a large
+        function whose lr is saved (to its own epilogue, for instance). A `bl` whose target is an instruction of this
+        function's decoded body, and no entry point, is such a branch: taken for a call, the target would run as a
+        function of its own, restore the caller's registers and return into the middle of this one. The game's own
+        code (RVCT) has none. (This function gets its own copy of the decoded instruction, not a change for every
+        function that has it: Function.far.)"""
+        far = []
+        for a, ins in list(f.insns.items()):
+            t = ins.target
+            if (ins.kind == BL and not ins.conditional and ins.target_mode == "thumb" and t in f.insns
+                    and t != f.entry and t not in entries and a not in f.mret_calls):
+                f.insns[a] = dataclasses.replace(ins, kind=B)
+                f.labels.add(t)
+                f.calls.discard((t, "thumb"))
+                far.append(a)
+        if far:
+            f.far = frozenset(far)
 
     def _vmsr_vec(self, ins: Insn, current: int) -> int | None:
         """FPSCR LEN/STRIDE written by `vmsr fpscr, rT`, from the straight-line code that
@@ -400,6 +545,8 @@ class Analyzer:
             return "goto"
         if entries.get(target) == tmode:
             return "tail"
+        if self.img.interpreted(target, tmode):
+            return "tail"       # a mod's code cave: it returns where this function would
         if not self.img.in_text(target) or (tmode == "arm" and target & 3) or target & 1:
             return "bad"
         return "goto"
@@ -441,7 +588,7 @@ class Analyzer:
                 f.calls.add((ins.target, ins.target_mode))
             else:
                 f.problems.append(f"branch to bad target {ins.target:#x} at {ins.addr:#x}")
-                ins.kind, ins.imm, ins.trap_reason = TRAP, 4, "bad branch target"
+                self._change(ins, kind=TRAP, imm=4, trap_reason="bad branch target")
                 return False
             return ins.conditional
         if k == RET:
@@ -468,7 +615,7 @@ class Analyzer:
             if ins.jt_kind == "ldrreg" and not ins.conditional:
                 base = self._adr_base(ins)
                 if base is not None:
-                    ins.kind, ins.jt_kind, ins.jt_base, ins.body, ins.pcexpr = JTAB, "ldrpc", base, [], None
+                    self._change(ins, kind=JTAB, jt_kind="ldrpc", jt_base=base, body=[], pcexpr=None)
                     return self._step(f, ins, entries, work)
             t = self._const_target(ins)
             if t is not None and self.plausible_entry(t, "arm"):
@@ -476,12 +623,19 @@ class Analyzer:
             return ins.conditional
         if k == JTAB:
             targets = self.jump_table(ins, f)
+            if targets is None and self.img.interpret_outside:
+                targets = self.open_table(ins)
+                if targets is not None:
+                    f.open_jtabs.add(ins.addr)
             if targets is None:
                 f.problems.append(f"unresolved jump table at {ins.addr:#x}")
-                ins.kind, ins.imm, ins.trap_reason = TRAP, 4, "unresolved jump table"
+                self._change(ins, kind=TRAP, imm=4, trap_reason="unresolved jump table")
                 return False
             f.jtabs[ins.addr] = targets
             for t in targets:
+                if not self.img.in_text(t):
+                    f.calls.add((t, "arm"))     # a case in a mod's code cave: a tail call (emit.py)
+                    continue
                 f.labels.add(t)
                 work.append(t)
             return ins.conditional
@@ -494,6 +648,8 @@ class Analyzer:
         return self.decode(addr, mode).kind != TRAP
 
     def analyze_all(self, entries: dict[int, str], progress=None) -> dict[int, Function]:
+        """Every function reached from `entries`, each let go of its decoded instructions once analysed
+        (Function.let_go; instructions() decodes them again)."""
         entries = dict(entries)
         funcs: dict[int, Function] = {}
         queue = sorted(entries)
@@ -509,6 +665,7 @@ class Analyzer:
                     entries[t] = m
                     queue.append(t)
                     discovered += 1
+            f.let_go(self.changes)
             if progress and len(funcs) % 2000 == 0:
                 progress(len(funcs), len(entries))
         self.discovered = discovered
