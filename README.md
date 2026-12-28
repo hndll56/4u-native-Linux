@@ -16,12 +16,12 @@
 
 Grab the ready-to-run **x86-64 Linux** release from GitHub Releases (includes bundled `libSDL3.so.0` `3.4.22`, `mh4n/tools`, `mh4n/config`, desktop entry, and SVG icon):
 
-- **Latest Release (`v0.5.0`):** https://github.com/hndll56/4u-native-Linux/releases/tag/v0.5.0
+- **Latest Release (`v0.5.1`):** https://github.com/hndll56/4u-native-Linux/releases/tag/v0.5.1
 
 ```bash
-tar -xzf mh4u-linux-v0.5.0-x86_64.tar.gz
-cd mh4u-linux-v0.5.0-x86_64
-sha256sum -c mh4u-linux-v0.5.0-x86_64.tar.gz.sha256  # optional checksum check
+tar -xzf mh4u-linux-v0.5.1-x86_64.tar.gz
+cd mh4u-linux-v0.5.1-x86_64
+sha256sum -c mh4u-linux-v0.5.1-x86_64.tar.gz.sha256  # optional checksum check
 ./run.sh       # run portably
 ./install.sh   # optional: install to ~/.local & application menu
 ```
@@ -172,26 +172,14 @@ python3 -m pytest mh4n/tools/tests
 
 ## Documentation
 
-- [LINUX_FULL_REPORT.md](LINUX_FULL_REPORT.md) — **all audit, test, parity, Vulkan & performance reports combined in one document**
-- [LINUX_IMPLEMENTATION_LOG.md](LINUX_IMPLEMENTATION_LOG.md) — root-cause fix log (exit hang, SVC 0x93/0x94, CLI library selection, room kick race)
-- [LINUX_PORT_AUDIT.md](LINUX_PORT_AUDIT.md) — comprehensive technical audit
-- [LINUX_TEST_RESULTS.md](LINUX_TEST_RESULTS.md) — build & automated test results
-- [LINUX_GAMEPLAY_TEST_REPORT.md](LINUX_GAMEPLAY_TEST_REPORT.md) — real MH4U boot & blocked gameplay checks
-- [LINUX_FEATURE_PARITY.md](LINUX_FEATURE_PARITY.md) — Windows vs Linux feature parity matrix
-- [LINUX_VULKAN_AUDIT.md](LINUX_VULKAN_AUDIT.md) — Vulkan renderer & GPU presentation assessment
-- [LINUX_PERFORMANCE_REPORT.md](LINUX_PERFORMANCE_REPORT.md) — hardware boot & CPU post-processing benchmarks
-- [LINUX_COMPATIBILITY.md](LINUX_COMPATIBILITY.md) — tested vs untested Linux distros, GPUs & drivers
-- [LINUX_REMAINING_WORK.md](LINUX_REMAINING_WORK.md) — prioritized roadmap (P0–P3)
-- [docs/LINUX_FEATURE_PARITY_MASTERPLAN.md](docs/LINUX_FEATURE_PARITY_MASTERPLAN.md) — feature parity masterplan
-- [docs/LINUX_PERFORMANCE_REPORT.md](docs/LINUX_PERFORMANCE_REPORT.md) — CPU post-processing & FXAA optimization benchmarks
-- [docs/LINUX_CHANGES.md](docs/LINUX_CHANGES.md) — latest changes, test results & open problems
-- [docs/HEAVENFALL_LINUX.md](docs/HEAVENFALL_LINUX.md) — Heavenfall integration details
+- [LINUX_FULL_REPORT.md](LINUX_FULL_REPORT.md) — combined audit, test results, feature parity, Vulkan & performance report
+- [LINUX_IMPLEMENTATION_LOG.md](LINUX_IMPLEMENTATION_LOG.md) — root-cause fix log (exit hang, SVC 0x93/0x94, CLI Heavenfall, room kick race)
+- [docs/LINUX_CHANGES.md](docs/LINUX_CHANGES.md) — chronological Linux changelog & open items
+- [docs/HEAVENFALL_LINUX.md](docs/HEAVENFALL_LINUX.md) — Heavenfall Mod Beta integration details
 - [docs/LINUX_GRAPHICS_AND_ARCH.md](docs/LINUX_GRAPHICS_AND_ARCH.md) — graphics pipeline & Arch Linux packaging
 - [docs/LINUX_GAME_PREPARATION.md](docs/LINUX_GAME_PREPARATION.md) — game preparation & compatibility checks
 - [docs/LINUX_APPLICATION.md](docs/LINUX_APPLICATION.md) — desktop application notes
 - [docs/LINUX_CONFIGURATION.md](docs/LINUX_CONFIGURATION.md) — configuration reference
-- [docs/LINUX_LAUNCHER.md](docs/LINUX_LAUNCHER.md) — launcher redesign notes
-- [LINUX_PORT_STATUS.md](LINUX_PORT_STATUS.md) — earlier port status & upstream test notes
 - [README.es.md](README.es.md) — original upstream Spanish README
 
 ---
