@@ -123,8 +123,13 @@ void GameSession::SetTouch(std::optional<Touch> touch) {
 
 void GameSession::Publish(const mh4n::present::DisplayFrame& frame) {
     std::lock_guard lock(screens_mutex_);  // (held for two pointer copies: the game never waits on drawing)
+    const auto prev_top = screens_.top.pixels;
     Take(frame.top, screens_.top);
     Take(frame.bottom, screens_.bottom);
+    if (screens_.top.pixels && screens_.top.pixels != prev_top) {
+        ++screens_.new_frames;
+    }
+    screens_.game_frame = frame.game_frame;
     ++screens_.count;
 }
 

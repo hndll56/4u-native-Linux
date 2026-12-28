@@ -93,7 +93,7 @@ sudo cmake --install build-app --prefix /usr/local
 - **Colour & Vignette**: 7-control colour filter, 3 colour slots, and vignette post-processing (`colour_filter.h`, `vignette.cpp`).
 - **Game-side options (`mh4u.ini`)**: frame rate limit, steady frame rate, widescreen, HUD edges/anchor/size, FOV, game AA, bloom, motion blur, depth of field, radial blur, haze, dither, effects, grass, and second 3D pass.
 - **Presets**: `Low-end` and `Toaster` presets alongside `Performance`, `Balanced`, `Quality`, `Ultra`, and `Custom`.
-- **Display & Pacing**: `windowed`, `fullscreen`, `borderless`, VSync, frame limiter, pacing modes (`balanced` / `low-latency` / `power-saver`), and optional FPS/longest-frame/memory HUD overlay.
+- **Display & Pacing**: `windowed`, `fullscreen`, `borderless`, VSync, frame limiter, pacing modes (`balanced` / `low-latency` / `power-saver`), and optional FPS/longest-frame/memory HUD overlay (measures actual `DisplayFrame::game_frame` rather than VBlank ticks, matching PC/Android).
 
 ### Input, Controller & Save Management (`linux_events.h`, `core/saves.{h,cpp}`)
 - **Keyboard & Mouse**: rebind 14 buttons with key, mouse button, or wheel (multiple per button, duplicate warnings), plus mouse sensitivity, up/down speed, dead zone, invert X/Y, and input mode.

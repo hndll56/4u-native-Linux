@@ -255,12 +255,14 @@ int main(int argc, char** argv) {
 
         linux_port::ScreenTarget top;
         linux_port::RuntimeStats stats;
-        mh4n::u64 rate_count = 0;
-        Uint64 rate_at = SDL_GetTicks();
-        Uint64 picture_at = SDL_GetTicksNS();
-        mh4n::u64 picture_count = 0;
+        mh4n::u64 rate_counter = 0;
+        bool rate_uses_game_frame = false;
+        Uint64 rate_at_ns = SDL_GetTicksNS();
+        Uint64 picture_at_ns = rate_at_ns;
+        mh4n::u64 picture_counter = 0;
+        bool picture_started = false;
         double longest_ms = 0, shown_longest_ms = 0, memory_mb = 0;
-        Uint64 frame_start_ns = SDL_GetTicksNS();
+        Uint64 frame_start_ns = rate_at_ns;
 
         auto apply = [&] {
             mapper.Configure(InputConfig(settings));
@@ -326,7 +328,15 @@ int main(int argc, char** argv) {
             menu = false;
             active_profile_id = profile.id;
             session_started_at = SDL_GetTicks();
-            rate_count = 0;
+            rate_counter = 0;
+            rate_uses_game_frame = false;
+            rate_at_ns = SDL_GetTicksNS();
+            picture_counter = 0;
+            picture_started = false;
+            longest_ms = 0;
+            shown_longest_ms = 0;
+            stats.fps = 0;
+            stats.frame_time_ms = 0;
             return true;
         };
         auto end_game = [&] {
@@ -461,23 +471,48 @@ int main(int argc, char** argv) {
                 if (relative) release_touch();
             }
 
-            if (playing && screens.count != picture_count) {
-                const Uint64 at_ns = SDL_GetTicksNS();
-                longest_ms = std::max(longest_ms, static_cast<double>(at_ns - picture_at) / 1e6);
-                picture_at = at_ns;
-                picture_count = screens.count;
+            const Uint64 now_ns = SDL_GetTicksNS();
+            // Prefer the game's own frame counter (matches PC/Android pc_perf & android_main);
+            // fall back to new top-screen pixel buffers for synthetic programs where game_frame stays 0.
+            const bool use_game_frame = screens.game_frame > 0;
+            const mh4n::u64 cur_frame = use_game_frame ? static_cast<mh4n::u64>(screens.game_frame) : screens.new_frames;
+            if (playing && cur_frame > 0) {
+                if (!picture_started) {
+                    picture_started = true;
+                    picture_at_ns = now_ns;
+                    picture_counter = cur_frame;
+                    rate_at_ns = now_ns;
+                    rate_counter = cur_frame;
+                    rate_uses_game_frame = use_game_frame;
+                } else if (use_game_frame != rate_uses_game_frame) {
+                    rate_uses_game_frame = use_game_frame;
+                    rate_at_ns = now_ns;
+                    rate_counter = cur_frame;
+                    picture_at_ns = now_ns;
+                    picture_counter = cur_frame;
+                } else if (cur_frame != picture_counter) {
+                    const double dt_ms = static_cast<double>(now_ns - picture_at_ns) / 1e6;
+                    const mh4n::u64 delta = cur_frame > picture_counter ? (cur_frame - picture_counter) : 1;
+                    // Divide by delta in case multiple game frames finished between window-loop iterations.
+                    longest_ms = std::max(longest_ms, dt_ms / static_cast<double>(delta));
+                    picture_at_ns = now_ns;
+                    picture_counter = cur_frame;
+                }
             }
-            const Uint64 now_ms = SDL_GetTicks();
-            if (now_ms - rate_at >= 500) {
-                const double elapsed_ms = static_cast<double>(now_ms - rate_at);
+            if (now_ns - rate_at_ns >= 500'000'000ULL) {
+                const double elapsed_s = static_cast<double>(now_ns - rate_at_ns) / 1e9;
                 if (playing) {
-                    stats.fps = (screens.count - std::min(rate_count, screens.count)) * 1000.0 / elapsed_ms;
-                    rate_count = screens.count;
+                    if (picture_started && cur_frame >= rate_counter) {
+                        stats.fps = static_cast<double>(cur_frame - rate_counter) / elapsed_s;
+                    } else {
+                        stats.fps = 0.0;
+                    }
+                    rate_counter = cur_frame;
                 } else {
                     stats.fps = ImGui::GetIO().Framerate;
                 }
                 stats.frame_time_ms = stats.fps > 0.01 ? (1000.0 / stats.fps) : 0.0;
-                rate_at = now_ms;
+                rate_at_ns = now_ns;
                 shown_longest_ms = longest_ms;
                 longest_ms = 0;
                 std::ifstream status("/proc/self/status");

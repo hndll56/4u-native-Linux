@@ -26,7 +26,9 @@ struct Picture {
 };
 struct Screens {
     Picture top, bottom;
-    mh4n::u64 count = 0;  // VBlanks published so far
+    mh4n::u64 count = 0;       // VBlanks published so far
+    mh4n::u64 new_frames = 0;  // top-screen pixel buffers actually replaced
+    mh4n::u32 game_frame = 0;  // the game's own frame counter (DisplayFrame::game_frame)
 };
 
 class GameSession final : public mh4n::present::ScreenSink {
