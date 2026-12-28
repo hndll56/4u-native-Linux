@@ -65,7 +65,7 @@ Settings ParseSettings(const KeyValues& values, std::vector<std::string>* warnin
 
     choice("gpu", &s.gpu, {"native-display", "null-display"});
     number("scale", &s.scale, 1, 10);
-    double parsed_rscale = static_cast<double>(std::clamp(s.scale, 1, 5));
+    double parsed_rscale = static_cast<double>(std::clamp(s.scale, 1, 10));
     if (real("render_scale", &parsed_rscale, 0.2, kRenderScaleMax)) {
         s.render_scale = NormalizeRenderScale(parsed_rscale);
         s.scale = NativeSupersampleFactor(s.render_scale);
@@ -100,9 +100,10 @@ Settings ParseSettings(const KeyValues& values, std::vector<std::string>* warnin
     choice("frame_pacing", &s.frame_pacing, {"balanced", "low-latency", "power-saver"});
 
     flag("shadows", &s.shadows);
-    choice("aa_mode", &s.aa_mode, {"none", "fxaa"});
+    choice("aa_mode", &s.aa_mode, {"none", "fxaa", "smaa"});
+    number("sharpness", &s.sharpness, 0, 100);
     number("aa_quality", &s.aa_quality, 0, 2);
-    choice("scaling_filter", &s.scaling_filter, {"nearest", "linear", "sharp-bilinear", "lanczos"});
+    choice("scaling_filter", &s.scaling_filter, {"nearest", "linear", "sharp-bilinear", "lanczos", "fsr1"});
     flag("mipmaps", &s.mipmaps);
     number("ps1_textures", &s.ps1_textures, 0, 6);
     flag("ps1_geometry", &s.ps1_geometry);
@@ -203,6 +204,7 @@ KeyValues SettingsValues(const Settings& s) {
 
     v["shadows"] = flag(s.shadows);
     v["aa_mode"] = s.aa_mode;
+    v["sharpness"] = std::to_string(s.sharpness);
     v["aa_quality"] = std::to_string(s.aa_quality);
     v["scaling_filter"] = s.scaling_filter;
     v["mipmaps"] = flag(s.mipmaps);
@@ -306,7 +308,7 @@ void ApplyGraphicsPreset(Settings* s, const std::string& preset) {
     } else if (preset == "ultra") {
         s->graphics_preset = "ultra";
         s->resolution_mode = "scale";
-        s->render_scale = kRenderScaleMax;
+        s->render_scale = 4.5;  // (not the slider's end: 10x is for strong GPUs only)
         s->scale = 5;
         s->shadows = true;
         s->aa_mode = "none";  // CPU FXAA softens text/HUD and severely slows the window thread at 3x-4x

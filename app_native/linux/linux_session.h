@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <optional>
 #include <string>
 #include <thread>
@@ -48,6 +49,7 @@ public:
 
     Screens Latest() const;
     void SetInput(const mh4n::InputState& state);
+    void SetGameOption(const std::string& key, const std::string& value);  // applied at the next frame
     void SetTouch(std::optional<Touch> touch);
 
     // The game thread.
@@ -55,6 +57,9 @@ public:
     void Attach(mh4n::Runtime& runtime);  // the boot step
 
 private:
+    std::mutex options_mutex_;
+    std::vector<std::pair<std::string, std::string>> options_queue_;
+
     std::thread thread_;
     std::atomic<bool> done_{true};
     std::atomic<bool> stop_{false};

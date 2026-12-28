@@ -16,12 +16,12 @@
 
 Grab the ready-to-run **x86-64 Linux** release from GitHub Releases (includes bundled `libSDL3.so.0` `3.4.22`, `mh4n/tools`, `mh4n/config`, desktop entry, and SVG icon):
 
-- **Latest Release (`v0.5.1`):** https://github.com/hndll56/4u-native-Linux/releases/tag/v0.5.1
+- **Latest Release (`v0.5.2`):** https://github.com/hndll56/4u-native-Linux/releases/tag/v0.5.2
 
 ```bash
-tar -xzf mh4u-linux-v0.5.1-x86_64.tar.gz
-cd mh4u-linux-v0.5.1-x86_64
-sha256sum -c mh4u-linux-v0.5.1-x86_64.tar.gz.sha256  # optional checksum check
+tar -xzf mh4u-linux-v0.5.2-x86_64.tar.gz
+cd mh4u-linux-v0.5.2-x86_64
+sha256sum -c mh4u-linux-v0.5.2-x86_64.tar.gz.sha256  # optional checksum check
 ./run.sh       # run portably
 ./install.sh   # optional: install to ~/.local & application menu
 ```
@@ -41,7 +41,7 @@ cmake -S app_native -B build-app -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -DMH4N_DIR="$PWD/mh4n"
 
-cmake --build build-app --target mh4u-linux mh4u-linux-core-test mh4u-linux-test \
+cmake --build build-app --target mh4u-linux mh4u-linux-core-test mh4u-postfx-test mh4u-linux-test \
   mh4u-heavenfall-install-test mh4u-heavenfall-repo-test mh4u-python-env-test
 
 # 3. Launch the app
@@ -67,7 +67,7 @@ sudo cmake --install build-app --prefix /usr/local
 ### Single-Screen Architecture (Fixed & Unified)
 - The Linux port renders the **top gameplay screen only** (`ScreenMode::Single`), keeping menus accessible without a secondary touch window.
 - Fixed double-moved menus: `MH4U_SINGLE_SCREEN` is now automatically set to `"off"` when Heavenfall's code mod is active (since Heavenfall handles menu relocation itself) and `"1"` when running without it.
-- Separated **Screen Resolution** (window / fullscreen display mode via `SDL_GetClosestFullscreenDisplayMode`) from **3D Resolution** (`0–100%` slider mapping to `1x`–`4.5x` in `1/8` steps via native `--scale`, applied at game start).
+- Separated **Screen Resolution** (window / fullscreen display mode via `SDL_GetClosestFullscreenDisplayMode`) from **3D Resolution** (`1x`–`10x` in `1/8` steps via native `--scale`, applied at game start; `Ultra` preset remains `4.5x`).
 - Removed the redundant `F9` screen-swap path and bottom-screen texture uploads to reduce overhead.
 
 ### Heavenfall Mod Beta Integration
@@ -80,20 +80,21 @@ sudo cmake --install build-app --prefix /usr/local
 ### MH4U Guild-Themed UI (`mh4u_theme.{h,cpp}`, `linux_ui.{h,cpp}`)
 - Espresso leather, warm parchment, and antique gold palette with original procedural vector Guild crest, banners, and ornamental dividers (no copyrighted assets bundled).
 - Dedicated **Launcher**, **Game Library**, **Add / Prepare Game**, **Heavenfall**, and **Settings** screens with staged `Apply` / `Cancel` / `Reset to Default` / `Restore Recommended`.
-- In-game **Guild Menu (`Esc`)** with live toggles for **Shadows**, **Mipmaps**, **FXAA**, **Aspect Ratio**, and **Scaling Filter**, plus FPS/frame time and session timer.
+- In-game **Guild Menu (`Esc`)** with live toggles for **Shadows**, **Mipmaps**, **FXAA**, **Aspect Ratio**, **Scaling Filter**, **Frame limiter**, **Game FPS**, and **Steady**, plus FPS/frame time and session timer.
 
-### Real Graphics Pipeline & Game Options (`graphics_config.h`, `graphics_pipeline.{h,cpp}`, `core/game_options.{h,cpp}`)
-- **3D Resolution** (`0–100%` slider: `1x` `400x240` to `4.5x` `1800x1080` in `1/8` steps, passed directly as fractional `--scale` to the native renderer) and **Screen Resolution** (`Auto`, `1280x720`, `1280x800`, `1366x768`, `1600x900`, `1920x1080`, `2560x1440`, `3840x2160`).
+### Real Graphics Pipeline & Game Options (`graphics_config.h`, `graphics_pipeline.{h,cpp}`, `post_fx.{h,cpp}`, `core/game_options.{h,cpp}`)
+- **3D Resolution** (`1x` `400x240` up to `10x` in `1/8` steps, passed directly as fractional `--scale` to the native renderer; `Ultra` preset uses `4.5x`) and **Screen Resolution** (`Auto`, `1280x720`, `1280x800`, `1366x768`, `1600x900`, `1920x1080`, `2560x1440`, `3840x2160`).
+- **GPU Post-Processing (`post_fx.{h,cpp}`):** runs on the SDL `gpu` renderer (Vulkan) for supersampling downsample, colour adjustments, **FXAA**, **SMAA 1x**, **FSR 1**, **Lanczos**, and **CAS / RCAS** sharpening. Shaders live in `app_native/linux/shaders/` (`generate.py` requires `glslangValidator`). Falls back gracefully with a log message when the Vulkan GPU renderer is unavailable.
 - **GPU Selection** (`vulkan_devices.{h,cpp}`): pick a specific Vulkan device via `MH4N_VULKAN_DEVICE`.
 - **Render Thread & Runtime Defaults** (`core/launch.{h,cpp}`): dedicated renderer thread is now **on by default** (saved as `renderer_thread`), with upstream Windows defaults applied unless overridden by env vars (`MH4U_PACE=vblank`, `MH4U_LIMITER_SLEEP=1`, `MH4N_RENDER_QUEUE_SWAPS=1`, `MH4U_JOB_POLL_US=200`, `MH4N_IO_LATENCY_SCALE=25`, `MH4N_RING_MEMORY=host`).
 - **Shadows & Mipmaps**: wired directly to the native renderer (`--shadows`, `--mipmaps`, live `SetShadows` / `SetMipmaps`).
-- **Anti-Aliasing (`FXAA`)**: optimized luminance-based edge smoothing (`Fast` / `Balanced` / `High`, computing luma once per pixel). *(MSAA/TAA are omitted because the PICA tiled rasterizer does not support them.)*
-- **Scaling Filters**: `nearest`, `linear`, GPU `sharp-bilinear` (`SDL_SCALEMODE_PIXELART`), and CPU separable `lanczos` (resamples to screen size).
+- **Anti-Aliasing (`FXAA`, `SMAA 1x`)**: GPU-accelerated luminance edge smoothing (`FXAA`) and `SMAA 1x` (plus optimized CPU fallback). *(MSAA/TAA are omitted because the PICA tiled rasterizer does not support them.)*
+- **Scaling Filters**: `nearest`, `linear`, GPU `sharp-bilinear` (`SDL_SCALEMODE_PIXELART`), GPU **FSR 1** (with RCAS), and GPU **Lanczos**.
 - **Aspect Ratio**: `original`, `4:3`, `16:9`, `16:10`, `21:9`, `stretch`, and `custom` with letterboxing/pillarboxing and `SDL_SetRenderClipRect`.
 - **Colour & Vignette**: 7-control colour filter, 3 colour slots, and vignette post-processing (`colour_filter.h`, `vignette.cpp`).
-- **Game-side options (`mh4u.ini`)**: frame rate limit, steady frame rate, widescreen, HUD edges/anchor/size, FOV, game AA, bloom, motion blur, depth of field, radial blur, haze, dither, effects, grass, and second 3D pass.
+- **Game-side options (`mh4u.ini`)**: frame rate limit (default `60`), steady frame rate (always written `off` by default so games aren't locked to half FPS), widescreen, HUD edges/anchor/size, FOV, game AA, bloom, motion blur, depth of field, radial blur, haze, dither, effects, grass, and second 3D pass.
 - **Presets**: `Low-end` and `Toaster` presets alongside `Performance`, `Balanced`, `Quality`, `Ultra`, and `Custom`.
-- **Display & Pacing**: `windowed`, `fullscreen`, `borderless`, VSync, display limiter, pacing modes (`balanced` / `low-latency` / `power-saver`), skips redrawing unchanged pictures (10 Hz minimum for overlay), and optional FPS overlay showing **distinct game pictures FPS** (capped by `DisplayFrame::game_frame`), worst frame gap, Game loop rate, and RSS memory.
+- **Display & Pacing**: `windowed`, `fullscreen`, `borderless`, VSync (matches emulated refresh on 59–61 Hz displays), game-FPS frame limiter (minimum `20`), pacing modes (`balanced` / `low-latency` / `power-saver`), skips redrawing unchanged pictures (10 Hz minimum for overlay), and optional FPS overlay showing **distinct game pictures FPS** (capped by `DisplayFrame::game_frame`), worst frame gap, Game loop rate, and RSS memory.
 
 ### Input, Controller & Save Management (`linux_events.h`, `core/saves.{h,cpp}`)
 - **Keyboard & Mouse**: rebind 14 buttons with key, mouse button, or wheel (multiple per button, duplicate warnings), plus mouse sensitivity, up/down speed, dead zone, invert X/Y, and input mode.
@@ -112,9 +113,10 @@ sudo cmake --install build-app --prefix /usr/local
 | Area | Status | Notes |
 |---|---|---|
 | Single-Screen Mode & `MH4U_SINGLE_SCREEN` fix | Done | Regression-tested in `mh4u-linux-core-test` |
-| Separated Screen & Internal Resolution (`1x`–`4x`) | Done | Fullscreen uses closest display mode |
+| Separated Screen & Internal Resolution (`1x`–`10x`) | Done | Fullscreen uses closest display mode; `Ultra` preset is `4.5x` |
 | MH4U Guild UI & 11-tab Settings | Done | Original procedural vector theme |
-| Shadows, Mipmaps, FXAA (optimized), Filters | Done | Live toggles in Guild Menu (`Esc`) |
+| Shadows, Mipmaps, GPU FXAA / SMAA 1x, FSR 1, Lanczos, CAS/RCAS | Done | `mh4u-postfx-test` passed on lavapipe (Vulkan GPU renderer) |
+| Frame pacing (`steady=off`, `fps=60`, game-FPS limiter, VSync sync) | Done | Live in-game `Esc` menu controls compiled |
 | Colour (7 controls), 3 slots, Vignette, Game options (`mh4u.ini`) | Done | Unit + E2E file read/write tested |
 | Input, Mouse tuning, Controller remap & test readout | Done | Unit tested (hardware pad untested) |
 | Save backup / restore / export / import | Done | Symlink refusal & atomic swap unit tested |
@@ -122,7 +124,7 @@ sudo cmake --install build-app --prefix /usr/local
 | Heavenfall Auto-Install, Update & Venv | Done | Synthetic & network repo tests passed |
 | Rebuild Code Library & `check_game.py` validation | Done | Fingerprints all code mod files + backups |
 | XDG, SDL3 Audio/Gamepad, Desktop Entry & Icon | Done | CMake install target verified |
-| FSR 1 / SGSR 1, HDR, Frame Generation, GPU-side FXAA | Planned | Currently CPU post-processing |
+| Direct GPU presentation (no CPU readback), SGSR 1, HDR, Frame Gen | Planned | Frames are still read back through CPU before present |
 | Real-dump & dedicated GPU gameplay validation | Pending | Automated tests use synthetic data / dummy audio |
 
 > **Upgrade note:** Because the `mh4n/` runtime was updated in the Heavenfall fixes patch, rebuild both your game's `mh4u_code_native.so` (**Rebuild Code Library**) and any existing Heavenfall installation after pulling the latest `main`.
@@ -134,6 +136,7 @@ sudo cmake --install build-app --prefix /usr/local
 ```bash
 # Fast unit & integration tests (no network)
 ./build-app/mh4u-linux-core-test
+./build-app/mh4u-postfx-test
 SDL_AUDIO_DRIVER=dummy ./build-app/mh4u-linux-test native-display
 ./build-app/mh4u-heavenfall-install-test "$(mktemp -d)"
 
@@ -172,6 +175,7 @@ python3 -m pytest mh4n/tools/tests
 
 ## Documentation
 
+- [LINUX_PACING_FIX.md](LINUX_PACING_FIX.md) — frame pacing, 10x resolution & GPU post-FX notes
 - [LINUX_FULL_REPORT.md](LINUX_FULL_REPORT.md) — combined audit, test results, feature parity, Vulkan & performance report
 - [LINUX_IMPLEMENTATION_LOG.md](LINUX_IMPLEMENTATION_LOG.md) — root-cause fix log (exit hang, SVC 0x93/0x94, CLI Heavenfall, room kick race)
 - [docs/LINUX_CHANGES.md](docs/LINUX_CHANGES.md) — chronological Linux changelog & open items

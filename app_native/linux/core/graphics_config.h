@@ -14,7 +14,7 @@ namespace linux_port {
 // 3D resolution: 1x (0%) to 4.5x (100%, 1800x1080), in the native renderer's own steps of 1/8. Below 1x the
 // renderer still drew at 1x and the CPU shrank the picture afterwards (slower, not faster), so it is gone.
 inline constexpr double kRenderScaleMin = 1.0;
-inline constexpr double kRenderScaleMax = 4.5;
+inline constexpr double kRenderScaleMax = 10.0;  // (the renderer's own limit, mh4n kScaleEighthsMax)
 inline constexpr double kRenderScaleStep = 0.125;
 inline constexpr double kRenderScaleDefault = 1.0;
 
@@ -40,7 +40,7 @@ struct ResolutionWarning {
     std::string message;
 };
 
-// Snaps scale to eighths and clamps to [1.0, 4.5].
+// Snaps scale to eighths and clamps to [1.0, 10.0].
 // Non-finite inputs return kRenderScaleDefault (1.0).
 inline double NormalizeRenderScale(double scale) {
     if (!std::isfinite(scale)) return kRenderScaleDefault;

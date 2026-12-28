@@ -178,7 +178,7 @@ bool ScreenResolutionCombo(const char* label, Settings& s) {
     return changed;
 }
 
-// 3D resolution as 0..100 % (1x..4.5x).
+// 3D resolution as 0..100 % (1x..10x).
 bool Resolution3dSlider(const char* label, Settings& s) {
     int percent = ScaleToPercent(s.render_scale);
     if (!ImGui::SliderInt(label, &percent, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) return false;
@@ -839,7 +839,7 @@ void Ui::DrawTabGraphics(Settings& s, bool& dirty) {
     }
 
     if (ImGui::BeginCombo("Scaling Filter", s.scaling_filter.c_str())) {
-        for (const char* f : {"nearest", "linear", "sharp-bilinear", "lanczos"}) {
+        for (const char* f : {"nearest", "linear", "sharp-bilinear", "lanczos", "fsr1"}) {
             if (ImGui::Selectable(f, s.scaling_filter == f)) {
                 s.scaling_filter = f;
                 s.graphics_preset = "custom";
@@ -854,7 +854,7 @@ void Ui::DrawTabGraphics(Settings& s, bool& dirty) {
     // 2. Anti-Aliasing
     ImGui::SeparatorText("Anti-Aliasing");
     if (ImGui::BeginCombo("AA Method", s.aa_mode.c_str())) {
-        for (const char* a : {"none", "fxaa"}) {
+        for (const char* a : {"none", "fxaa", "smaa"}) {
             if (ImGui::Selectable(a, s.aa_mode == a)) {
                 s.aa_mode = a;
                 s.graphics_preset = "custom";
@@ -864,6 +864,8 @@ void Ui::DrawTabGraphics(Settings& s, bool& dirty) {
         ImGui::EndCombo();
     }
     HelpTooltip("FXAA performs real luminance-based edge smoothing on the internal render target. MSAA/TAA are not exposed because the 3DS tiled rasterizer path does not support them.");
+    dirty |= ImGui::SliderInt("Sharpness", &s.sharpness, 0, 100);
+    if (s.render_scale > 4.5) ImGui::TextWrapped("Above 4.5x needs a strong GPU and several GB/s of memory bandwidth.");
     if (s.aa_mode == "fxaa") {
         const char* qualities[] = {"Fast", "Balanced", "High"};
         dirty |= ImGui::Combo("FXAA Quality", &s.aa_quality, qualities, 3);
@@ -970,7 +972,7 @@ void Ui::DrawTabGraphics(Settings& s, bool& dirty) {
 
     // 6. Performance
     ImGui::SeparatorText("Performance & Frame Pacing");
-    dirty |= ImGui::SliderInt("Display limiter (0 = off; does not speed up or slow the game)", &s.frame_limit, 0, 240);
+    dirty |= ImGui::SliderInt("Frame limiter (caps game FPS, 0 = off)", &s.frame_limit, 0, 240);
     if (ImGui::BeginCombo("Frame Pacing", s.frame_pacing.c_str())) {
         for (const char* fp : {"balanced", "low-latency", "power-saver"}) {
             if (ImGui::Selectable(fp, s.frame_pacing == fp)) {
@@ -1421,13 +1423,34 @@ void Ui::DrawGameMenu(Requests* out, const RuntimeStats& stats, const std::deque
         out->mipmaps_value = mm;
         out->settings_changed = true;
     }
-    bool fxaa = (settings_->aa_mode == "fxaa");
-    if (ImGui::Checkbox("FXAA (live)", &fxaa)) {
-        settings_->aa_mode = fxaa ? "fxaa" : "none";
-        out->settings_changed = true;
+    if (ImGui::BeginCombo("Anti-aliasing (live)", settings_->aa_mode.c_str())) {
+        for (const char* a : {"none", "fxaa", "smaa"}) {
+            if (ImGui::Selectable(a, settings_->aa_mode == a)) {
+                settings_->aa_mode = a;
+                out->settings_changed = true;
+            }
+        }
+        ImGui::EndCombo();
     }
+    if (ImGui::SliderInt("Sharpness (live)", &settings_->sharpness, 0, 100)) out->settings_changed = true;
 
     ImGui::TextDisabled("3D resolution can be changed in the launcher before starting.");
+
+    if (ImGui::SliderInt("Frame limiter (live, 0 = off)", &settings_->frame_limit, 0, 240)) out->settings_changed = true;
+    for (const auto& [key, label] : {std::pair{"fps", "Game FPS (live)"}, {"steady", "Steady: lock to half rate (live)"}}) {
+        const GameOption* option = FindGameOption(key);
+        const std::string fallback = key == std::string("fps") ? "60" : "off";
+        const std::string now = settings_->game.count(key) ? settings_->game[key] : fallback;
+        if (ImGui::BeginCombo(label, now.c_str())) {
+            for (const char* v : option->values) {
+                if (std::string(v) != "0" && ImGui::Selectable(v, now == v)) {
+                    settings_->game[key] = v;
+                    out->settings_changed = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+    }
 
     if (ImGui::BeginCombo("Aspect Ratio (live)", settings_->aspect_ratio.c_str())) {
         for (const char* ar : {"original", "4:3", "16:9", "16:10", "21:9", "stretch"}) {
@@ -1439,7 +1462,7 @@ void Ui::DrawGameMenu(Requests* out, const RuntimeStats& stats, const std::deque
         ImGui::EndCombo();
     }
     if (ImGui::BeginCombo("Scaling Filter (live)", settings_->scaling_filter.c_str())) {
-        for (const char* f : {"nearest", "linear", "sharp-bilinear", "lanczos"}) {
+        for (const char* f : {"nearest", "linear", "sharp-bilinear", "lanczos", "fsr1"}) {
             if (ImGui::Selectable(f, settings_->scaling_filter == f)) {
                 settings_->scaling_filter = f;
                 out->settings_changed = true;

@@ -19,6 +19,7 @@
 
 #include "vignette.h"
 #include "core/game_options.h"
+#include "post_fx.h"
 #include "core/saves.h"
 #include "config.h"
 #include "core/graphics_config.h"
@@ -204,8 +205,11 @@ int main(int argc, char** argv) {
 
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
-    if (!SDL_CreateWindowAndRenderer(kTitle, init_w, init_h,
-                                     SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY, &window, &renderer)) {
+    // SDL's GPU renderer runs the picture's passes (post_fx.h); SDL_RENDER_DRIVER set, or no GPU: SDL's own choice.
+    window = SDL_CreateWindow(kTitle, init_w, init_h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (window && !SDL_GetHint(SDL_HINT_RENDER_DRIVER)) renderer = SDL_CreateGPURenderer(nullptr, window);
+    if (window && !renderer) renderer = SDL_CreateRenderer(window, nullptr);
+    if (!renderer) {
         Log(std::string("window: ") + SDL_GetError(), true);
         SDL_Quit();
         return 1;
@@ -254,6 +258,8 @@ int main(int argc, char** argv) {
         Uint64 session_started_at = 0;
 
         linux_port::ScreenTarget top;
+        linux_port::PostFx fx;
+        if (!fx.Init(renderer)) Log(std::string("no GPU passes (SMAA, FSR 1, CAS are off): ") + SDL_GetError());
         linux_port::RuntimeStats stats;
         // new_frames: pictures the game really finished. A window present of an old picture is not a frame.
         mh4n::u64 rate_new_frames = 0, seen_new_frames = 0, shown_new_frames = ~mh4n::u64{0};
@@ -263,8 +269,26 @@ int main(int argc, char** argv) {
         Uint64 rate_at_ns = SDL_GetTicksNS();
         Uint64 last_present_ns = rate_at_ns;
         double longest_ms = 0, shown_longest_ms = 0, memory_mb = 0;
-        Uint64 frame_start_ns = rate_at_ns;
 
+        const char* env_refresh = std::getenv("MH4U_REFRESH_RATE");
+        const std::string outer_refresh = env_refresh ? env_refresh : "";
+        auto refresh_rate = [&] {
+            if (!outer_refresh.empty()) return outer_refresh;
+            const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+            return linux_port::MatchedRefreshRate(mode ? mode->refresh_rate : 0.0f, settings.vsync);
+        };
+        std::string live_options;  // what the running game was last given
+        auto send_pacing = [&] {
+            const auto paced = linux_port::PacedGameOptions(settings.game, settings.frame_limit);
+            const std::string rate = refresh_rate();
+            const std::string now = paced.at("fps") + '|' + paced.at("steady") + '|' + rate;
+            if (now == live_options) return;
+            live_options = now;
+            session.SetGameOption("refresh_rate", rate);
+            // ("0", the game's own cap, cannot be put back while it runs)
+            if (paced.at("fps") != "0") session.SetGameOption("fps", paced.at("fps"));
+            session.SetGameOption("steady", paced.at("steady"));
+        };
         auto apply = [&] {
             mapper.Configure(InputConfig(settings));
             SDL_SetRenderVSync(renderer, settings.vsync ? 1 : 0);
@@ -278,9 +302,11 @@ int main(int argc, char** argv) {
         const std::string outer_device = env_device ? env_device : "";
         auto prepare_start = [&](const std::filesystem::path& user_dir) {
             std::string why;
-            if (!linux_port::WriteGameOptions(user_dir, settings.game, &why)) Log("game options: " + why, true);
+            if (!linux_port::WriteGameOptions(user_dir, linux_port::PacedGameOptions(settings.game, settings.frame_limit), &why)) Log("game options: " + why, true);
             linux_port::RecoverSave(user_dir);
             linux_port::SetRuntimeDefaults();
+            setenv("MH4U_REFRESH_RATE", refresh_rate().c_str(), 1);
+            live_options.clear();
             const std::string device = settings.vulkan_device.empty() ? outer_device : settings.vulkan_device;
             if (device.empty()) unsetenv("MH4N_VULKAN_DEVICE");
             else setenv("MH4N_VULKAN_DEVICE", device.c_str(), 1);
@@ -365,6 +391,7 @@ int main(int argc, char** argv) {
             }
             playing = menu = false;
             top.Reset();
+        fx.Reset();
             SDL_SetWindowRelativeMouseMode(window, false);
             ui.Refresh();
         };
@@ -406,7 +433,6 @@ int main(int argc, char** argv) {
 
         const Uint64 start = SDL_GetTicksNS();
         for (long loop = 1; running; ++loop) {
-            frame_start_ns = SDL_GetTicksNS();
             int out_w = 0, out_h = 0;
             SDL_GetCurrentRenderOutputSize(renderer, &out_w, &out_h);
             stats.output_w = out_w;
@@ -528,7 +554,14 @@ int main(int argc, char** argv) {
 
             if (playing && screens.count > 0) {
                 // Only the top screen is uploaded and drawn.
-                if (!top.Update(renderer, screens.top.pixels, screens.top.width, screens.top.height, settings,
+                linux_port::Settings upload = settings;
+                if (fx.Ready()) {  // (the GPU does these: the CPU only uploads)
+                    upload.aa_mode = "none";
+                    upload.post_processing = false;
+                    upload.colour = ColourAdjust{};
+                    if (upload.scaling_filter == "lanczos" || upload.scaling_filter == "fsr1") upload.scaling_filter = "linear";
+                }
+                if (!top.Update(renderer, screens.top.pixels, screens.top.width, screens.top.height, upload,
                                 caps.max_texture_size, static_cast<int>(layout.top.w), static_cast<int>(layout.top.h))) {
                     Log(std::string("texture: ") + SDL_GetError(), true);
                     running = false;
@@ -537,12 +570,15 @@ int main(int argc, char** argv) {
                 stats.internal_top_w = top.InternalWidth();
                 stats.internal_top_h = top.InternalHeight();
 
+                SDL_Texture* picture = fx.Run(top.Texture(), static_cast<int>(layout.top.w + 0.5f),
+                                              static_cast<int>(layout.top.h + 0.5f), settings);
+
                 const SDL_Rect clip_rect{static_cast<int>(layout.viewport.x), static_cast<int>(layout.viewport.y),
                                          static_cast<int>(layout.viewport.w + 0.5f), static_cast<int>(layout.viewport.h + 0.5f)};
                 SDL_SetRenderClipRect(renderer, &clip_rect);
                 if (top.Texture() != nullptr) {
                     const SDL_FRect dst{layout.top.x, layout.top.y, layout.top.w, layout.top.h};
-                    SDL_RenderTexture(renderer, top.Texture(), nullptr, &dst);
+                    SDL_RenderTexture(renderer, picture, nullptr, &dst);
                     vignette_set(settings.vignette);
                     vignette_draw(renderer, dst);  // over the game picture, under the menus
                 }
@@ -614,7 +650,10 @@ int main(int argc, char** argv) {
             if (last || requests.quit) running = false;
             if (requests.toggle_shadows) mh4n::gpu::native::SetShadows(requests.shadows_value);
             if (requests.toggle_mipmaps) mh4n::gpu::native::SetMipmaps(requests.mipmaps_value);
-            if (requests.settings_changed) apply();
+            if (requests.settings_changed) {
+                apply();
+                if (playing) send_pacing();
+            }
             if (requests.resume) {
                 menu = false;
                 mapper.SetMuted(false);
@@ -628,19 +667,12 @@ int main(int argc, char** argv) {
                 running = running && !direct;
             }
 
-            // Frame limiter & pacing
-            const uint64_t target_ns = playing ? linux_port::FrameLimitIntervalNs(settings.frame_limit) : 0;
-            if (target_ns > 0) {
-                const Uint64 elapsed_ns = SDL_GetTicksNS() - frame_start_ns;
-                if (elapsed_ns < target_ns) {
-                    SDL_DelayNS(target_ns - elapsed_ns);
-                }
-            } else {
-                const Uint32 idle_ms = !playing ? 0
-                                       : settings.frame_pacing == "low-latency" ? 0
-                                       : settings.frame_pacing == "power-saver" ? 4 : 1;
-                if (idle_ms > 0) SDL_Delay(idle_ms);
-            }
+            // The window's idle pause. The frame limiter is the game's own cap (PacedGameOptions): sleeping here only
+            // dropped pictures the game had already drawn.
+            const Uint32 idle_ms = !playing ? 0
+                                   : settings.frame_pacing == "low-latency" ? 0
+                                   : settings.frame_pacing == "power-saver" ? 4 : 1;
+            if (idle_ms > 0) SDL_Delay(idle_ms);
         }
         if (playing) end_game();
         top.Reset();

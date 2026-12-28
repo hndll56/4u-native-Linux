@@ -59,14 +59,14 @@ std::string FakeElf() {
 
 void TestGraphicsConfig() {
     Check(linux_port::NormalizeRenderScale(0.2) == 1.0, "old sub-1x scales clamp to 1x");
-    Check(linux_port::NormalizeRenderScale(9.9) == 4.5, "render scale clamps high to 4.5x");
+    Check(linux_port::NormalizeRenderScale(12.0) == 10.0, "render scale clamps high to 10x");
     Check(linux_port::NormalizeRenderScale(1.30) == 1.25, "render scale snaps to eighths");
     Check(linux_port::NormalizeRenderScale(std::numeric_limits<double>::quiet_NaN()) == 1.0, "render scale handles NaN");
-    Check(linux_port::PercentToScale(0) == 1.0 && linux_port::PercentToScale(29) == 2.0 &&
-              linux_port::PercentToScale(57) == 3.0 && linux_port::PercentToScale(100) == 4.5,
-          "slider percent maps to 1x, 2x, 3x, 4.5x");
-    Check(linux_port::ScaleToPercent(3.0) == 57, "3x shows as 57%");
-    for (double s = 1.0; s <= 4.5; s += 0.125) {
+    Check(linux_port::PercentToScale(0) == 1.0 && linux_port::PercentToScale(11) == 2.0 &&
+              linux_port::PercentToScale(22) == 3.0 && linux_port::PercentToScale(100) == 10.0,
+          "slider percent maps to 1x, 2x, 3x, 10x");
+    Check(linux_port::ScaleToPercent(3.0) == 22, "3x shows as 22%");
+    for (double s = 1.0; s <= 10.0; s += 0.125) {
         Check(linux_port::PercentToScale(linux_port::ScaleToPercent(s)) == s, "every step survives the slider");
     }
     Check(linux_port::NativeScaleText(2.5) == "2.5" && linux_port::NativeScaleText(3.625) == "3.625",
@@ -591,7 +591,23 @@ void TestGameOptionsPadAndSaves(const fs::path& dir) {
 
 }  // namespace
 
+void TestPacedGameOptions() {
+    using linux_port::PacedGameOptions;
+    auto p = PacedGameOptions({}, 0);
+    Check(p["fps"] == "60" && p["steady"] == "off", "pacing: 60 and steady off unless chosen");
+    p = PacedGameOptions({{"fps", "120"}, {"steady", "on"}}, 0);
+    Check(p["fps"] == "120" && p["steady"] == "on", "pacing: the player's choice is kept");
+    Check(PacedGameOptions({{"fps", "60"}}, 30)["fps"] == "30", "pacing: the limiter lowers the cap");
+    Check(PacedGameOptions({{"fps", "30"}}, 144)["fps"] == "30", "pacing: the limiter never raises it");
+    Check(PacedGameOptions({{"fps", "0"}}, 45)["fps"] == "45", "pacing: the limiter over the game's own");
+    Check(PacedGameOptions({}, 5)["fps"] == "20", "pacing: lowest limit");
+    Check(linux_port::MatchedRefreshRate(60.0f, true) == "60.000", "refresh: 60 Hz matched");
+    Check(linux_port::MatchedRefreshRate(60.0f, false) == "0", "refresh: VSync off");
+    Check(linux_port::MatchedRefreshRate(144.0f, true) == "0", "refresh: 144 Hz left alone");
+}
+
 int main() {
+    TestPacedGameOptions();
     const fs::path tmp = fs::temp_directory_path() / ("mh4u-linux-core-test-" + std::to_string(getpid()));
     fs::remove_all(tmp);
     fs::create_directories(tmp);

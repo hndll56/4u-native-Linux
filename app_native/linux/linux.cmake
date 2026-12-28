@@ -13,14 +13,14 @@ add_library(mh4u_linux_session STATIC ${CMAKE_CURRENT_LIST_DIR}/linux_session.cp
             ${CMAKE_CURRENT_LIST_DIR}/core/heavenfall_install.cpp ${CMAKE_CURRENT_LIST_DIR}/core/process.cpp
             ${CMAKE_CURRENT_LIST_DIR}/core/installation.cpp
             ${CMAKE_CURRENT_LIST_DIR}/core/file_ops.cpp ${CMAKE_CURRENT_LIST_DIR}/core/python_env.cpp
-            ${CMAKE_CURRENT_LIST_DIR}/graphics_pipeline.cpp
+            ${CMAKE_CURRENT_LIST_DIR}/graphics_pipeline.cpp ${CMAKE_CURRENT_LIST_DIR}/post_fx.cpp
             ${CMAKE_CURRENT_LIST_DIR}/core/game_options.cpp ${CMAKE_CURRENT_LIST_DIR}/core/saves.cpp
             ${CMAKE_CURRENT_LIST_DIR}/vulkan_devices.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/vignette.cpp)
 target_compile_features(mh4u_linux_session PUBLIC cxx_std_20)
 target_compile_options(mh4u_linux_session PRIVATE -Wall -Wextra)
 target_include_directories(mh4u_linux_session PUBLIC ${CMAKE_CURRENT_LIST_DIR} ${CMAKE_CURRENT_SOURCE_DIR}
-                           ${MH4N_DIR}/native/src)
+                           ${MH4N_DIR}/native/src ${MH4N_DIR}/port/src)
 target_link_libraries(mh4u_linux_session PUBLIC mh4n::all mh4n::app SDL3::SDL3 ${CMAKE_DL_LIBS})
 target_include_directories(mh4u_linux_session PRIVATE ${MH4N_DIR}/native/third_party/vulkan/include)
 # (whole: the session registers its boot step from a static initialiser)
@@ -55,6 +55,9 @@ target_link_libraries(mh4u-heavenfall-repo-test PRIVATE ${session})
 
 add_executable(mh4u-heavenfall-install-test ${CMAKE_CURRENT_LIST_DIR}/tests/heavenfall_install_test.cpp)
 target_link_libraries(mh4u-heavenfall-install-test PRIVATE ${session})
+
+add_executable(mh4u-postfx-test ${CMAKE_CURRENT_LIST_DIR}/tests/post_fx_test.cpp)
+target_link_libraries(mh4u-postfx-test PRIVATE ${session})
 
 add_executable(mh4u-python-env-test ${CMAKE_CURRENT_LIST_DIR}/tests/python_env_test.cpp)
 target_link_libraries(mh4u-python-env-test PRIVATE ${session})

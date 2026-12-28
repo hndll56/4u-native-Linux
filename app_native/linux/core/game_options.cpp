@@ -1,5 +1,7 @@
 #include "core/game_options.h"
 
+#include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 
@@ -32,6 +34,24 @@ const GameOption* FindGameOption(const std::string& key) {
         if (key == o.key) return &o;
     }
     return nullptr;
+}
+
+std::map<std::string, std::string> PacedGameOptions(std::map<std::string, std::string> chosen, int limiter) {
+    chosen.try_emplace("fps", "60");
+    chosen.try_emplace("steady", "off");
+    if (limiter > 0) {
+        const int limit = std::max(limiter, 20);  // (lower than this the game is not playable)
+        const int cap = std::atoi(chosen["fps"].c_str());  // (0: the game's own)
+        chosen["fps"] = std::to_string(cap > 0 ? std::min(cap, limit) : limit);
+    }
+    return chosen;
+}
+
+std::string MatchedRefreshRate(float display_hz, bool vsync) {
+    if (!vsync || display_hz < 59.0f || display_hz > 61.0f) return "0";
+    char text[32];
+    std::snprintf(text, sizeof text, "%.3f", display_hz);
+    return text;
 }
 
 bool WriteGameOptions(const std::filesystem::path& user_dir, const std::map<std::string, std::string>& chosen,

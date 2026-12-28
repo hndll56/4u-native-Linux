@@ -1,5 +1,7 @@
 #include "linux_session.h"
 
+#include "hooks.h"
+
 #include "mh4n/kernel.h"
 #include "mh4n/options.h"
 #include "mh4n/registry.h"
@@ -40,6 +42,10 @@ bool GameSession::Start(std::vector<std::string> args, std::function<void(mh4n::
         std::lock_guard lock(screens_mutex_);
         screens_ = {};
     }
+    {
+        std::lock_guard options(options_mutex_);
+        options_queue_.clear();
+    }
     thread_ = std::thread([this, args = std::move(args), prepare = std::move(prepare)] {
         std::vector<const char*> argv{"mh4u"};
         for (const std::string& a : args) {
@@ -67,6 +73,15 @@ void GameSession::Attach(mh4n::Runtime& runtime) {
     if (auto* display = mh4n::present::FindDisplay(runtime.Interfaces().gpu)) {
         display->AddScreenSink(this);
     }
+    // (the hooks' options change only on the game's thread)
+    runtime.OnFrame([this](mh4n::u32, mh4n::u64) {
+        std::vector<std::pair<std::string, std::string>> todo;
+        {
+            std::lock_guard options(options_mutex_);
+            todo.swap(options_queue_);
+        }
+        for (const auto& [key, value] : todo) Port::Hooks::SetOption(key, value);
+    });
     std::lock_guard lock(runtime_mutex_);
     runtime_ = &runtime;
     input_ = mh4n::input_live::Find(runtime);
@@ -107,6 +122,11 @@ void GameSession::SetInput(const mh4n::InputState& state) {
     if (input_) {
         input_->Set(state);
     }
+}
+
+void GameSession::SetGameOption(const std::string& key, const std::string& value) {
+    std::lock_guard options(options_mutex_);
+    options_queue_.emplace_back(key, value);
 }
 
 void GameSession::SetTouch(std::optional<Touch> touch) {

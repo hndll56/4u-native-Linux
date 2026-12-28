@@ -52,7 +52,8 @@ struct Settings {
 
     // Shadows, AA, Filtering, Post-Processing
     bool shadows = true;                 // native renderer: --shadows on|off (live toggleable via SetShadows)
-    std::string aa_mode = "none";        // none, fxaa
+    std::string aa_mode = "none";        // none, fxaa, smaa (GPU: post_fx.h)
+    int sharpness = 0;                   // 0..100: CAS, or FSR 1's own sharpening
     int aa_quality = 1;                  // 0 = fast, 1 = balanced, 2 = high (FXAA quality)
     std::string scaling_filter = "sharp-bilinear"; // nearest, linear, sharp-bilinear, lanczos
     bool mipmaps = true;                 // native renderer: --mipmaps on|off (live toggleable via SetMipmaps)

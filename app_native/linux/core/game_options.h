@@ -19,4 +19,13 @@ const GameOption* FindGameOption(const std::string& key);
 bool WriteGameOptions(const std::filesystem::path& user_dir, const std::map<std::string, std::string>& chosen,
                       std::string* error);
 
+// The pacing options a game runs with. "fps" and "steady" are always given: the launcher shows 60 and off before the
+// player picks anything, so those must be what the game gets (an older steady=on left in mh4u.ini would lock the game
+// at 30). `limiter` (the launcher's frame limiter, 0: off) lowers the game's own cap.
+std::map<std::string, std::string> PacedGameOptions(std::map<std::string, std::string> chosen, int limiter);
+
+// The emulated LCD's rate for a display of `display_hz`: the display's own with VSync on and about 60 Hz (the 3DS's
+// 59.83 Hz beats against it and repeats a picture every few seconds), else "0" (the 3DS's).
+std::string MatchedRefreshRate(float display_hz, bool vsync);
+
 }  // namespace linux_port
