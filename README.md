@@ -85,6 +85,7 @@ sudo cmake --install build-app --prefix /usr/local
 ### Real Graphics Pipeline & Game Options (`graphics_config.h`, `graphics_pipeline.{h,cpp}`, `core/game_options.{h,cpp}`)
 - **Internal Resolution** (`1x`–`4x` via native `--scale N`, applied at launch) and **Screen Resolution** (`Auto`, `1280x720`, `1280x800`, `1366x768`, `1600x900`, `1920x1080`, `2560x1440`, `3840x2160`).
 - **GPU Selection** (`vulkan_devices.{h,cpp}`): pick a specific Vulkan device via `MH4N_VULKAN_DEVICE`.
+- **Render Thread & Runtime Defaults** (`core/launch.{h,cpp}`): dedicated renderer thread is now **on by default** (saved as `renderer_thread`), with upstream Windows defaults applied unless overridden by env vars (`MH4U_PACE=vblank`, `MH4U_LIMITER_SLEEP=1`, `MH4N_RENDER_QUEUE_SWAPS=1`, `MH4U_JOB_POLL_US=200`, `MH4N_IO_LATENCY_SCALE=25`, `MH4N_RING_MEMORY=host`).
 - **Shadows & Mipmaps**: wired directly to the native renderer (`--shadows`, `--mipmaps`, live `SetShadows` / `SetMipmaps`).
 - **Anti-Aliasing (`FXAA`)**: optimized luminance-based edge smoothing (`Fast` / `Balanced` / `High`, computing luma once per pixel). *(MSAA/TAA are omitted because the PICA tiled rasterizer does not support them.)*
 - **Scaling Filters**: `nearest`, `linear`, `sharp-bilinear`, and separable `lanczos` (2-lobe windowed sinc).

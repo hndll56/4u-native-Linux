@@ -80,7 +80,8 @@ Settings ParseSettings(const KeyValues& values, std::vector<std::string>* warnin
     choice("resolution_mode", &s.resolution_mode, {"scale", "native", "custom"});
     number("custom_internal_w", &s.custom_internal_w, 64, 4096);
     number("custom_internal_h", &s.custom_internal_h, 48, 4096);
-    flag("render_thread", &s.render_thread);
+    rest.erase("render_thread");  // the old key: only ever the old default
+    flag("renderer_thread", &s.render_thread);
     flag("target_textures", &s.target_textures);
     flag("async_screens", &s.async_screens);
     choice("lighting_fixup", &s.lighting_fixup, {"auto", "vs", "gs", "off"});
@@ -187,7 +188,7 @@ KeyValues SettingsValues(const Settings& s) {
     v["resolution_mode"] = s.resolution_mode;
     v["custom_internal_w"] = std::to_string(s.custom_internal_w);
     v["custom_internal_h"] = std::to_string(s.custom_internal_h);
-    v["render_thread"] = flag(s.render_thread);
+    v["renderer_thread"] = flag(s.render_thread);
     v["target_textures"] = flag(s.target_textures);
     v["async_screens"] = flag(s.async_screens);
     v["lighting_fixup"] = s.lighting_fixup;

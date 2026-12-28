@@ -277,6 +277,7 @@ int main(int argc, char** argv) {
             std::string why;
             if (!linux_port::WriteGameOptions(user_dir, settings.game, &why)) Log("game options: " + why, true);
             linux_port::RecoverSave(user_dir);
+            linux_port::SetRuntimeDefaults();
             const std::string device = settings.vulkan_device.empty() ? outer_device : settings.vulkan_device;
             if (device.empty()) unsetenv("MH4N_VULKAN_DEVICE");
             else setenv("MH4N_VULKAN_DEVICE", device.c_str(), 1);
@@ -370,6 +371,7 @@ int main(int argc, char** argv) {
             if (effective.gpu == "native-display") {
                 a.insert(a.end(), {
                     "--scale", std::to_string(native_scale),
+                    "--render-thread", effective.render_thread ? "on" : "off",
                     "--shadows", effective.shadows ? "on" : "off",
                     "--mipmaps", effective.mipmaps ? "on" : "off",
                 });

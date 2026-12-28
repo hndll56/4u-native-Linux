@@ -521,6 +521,13 @@ void TestGameOptionsPadAndSaves(const fs::path& dir) {
     m.type = SDL_EVENT_MOUSE_WHEEL;
     m.wheel.y = -1;
     Check(::App::Input::KeyCode(linux_port::BindingName(m)) != 0, "the runtime knows the wheel name");
+    Check(linux_port::Settings{}.render_thread, "render thread on by default");
+    Check(linux_port::ParseSettings({{"render_thread", "false"}}, nullptr).render_thread, "old saved default ignored");
+    Check(!linux_port::ParseSettings({{"renderer_thread", "false"}}, nullptr).render_thread, "player's choice kept");
+    setenv("MH4U_PACE", "limiter", 1);
+    linux_port::SetRuntimeDefaults();
+    Check(std::string(std::getenv("MH4U_PACE")) == "limiter" && std::string(std::getenv("MH4N_IO_LATENCY_SCALE")) == "25",
+          "runtime defaults do not override the environment");
     using Type = ::App::InputEvent::Type;
     ::App::InputEvent e;
     e.type = Type::PadButton;

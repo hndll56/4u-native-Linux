@@ -13,4 +13,8 @@ namespace linux_port {
 std::vector<std::string> LaunchArgs(const Profile& profile, const Settings& settings,
                                     const std::filesystem::path& shared_user, bool has_audio, std::string* error);
 
+// The runtime settings the Windows app sets before a game (pc_main.cpp). A value
+// already in the environment stays.
+void SetRuntimeDefaults();
+
 }  // namespace linux_port

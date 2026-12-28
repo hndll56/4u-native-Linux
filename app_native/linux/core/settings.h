@@ -34,7 +34,7 @@ struct Settings {
     std::string resolution_mode = "scale";  // "scale" (use render_scale), "native", "custom"
     int custom_internal_w = 400;         // used when resolution_mode == "custom"
     int custom_internal_h = 240;         // used when resolution_mode == "custom"
-    bool render_thread = false;
+    bool render_thread = true;           // as Windows and Android
     bool target_textures = true;         // native renderer: sample render targets directly
     bool async_screens = true;           // native renderer: async display transfers
     std::string lighting_fixup = "auto"; // auto, vs, gs, off

@@ -1,5 +1,8 @@
 #include "core/launch.h"
 
+#include <cstdlib>
+#include <utility>
+
 #include "core/graphics_config.h"
 
 namespace linux_port {
@@ -36,6 +39,18 @@ std::vector<std::string> LaunchArgs(const Profile& profile, const Settings& s, c
         });
     }
     return out;
+}
+
+void SetRuntimeDefaults() {
+    // frames start on the game's VBlank and its limiter sleeps; the render queue counts pictures, not VBlanks; above
+    // 60 FPS the job workers look for work every 200 us; cartridge delays at a quarter (shorter loading).
+    // MH4N_RING_MEMORY=host: the renderer writes vertices and uniforms to cached system memory (measured upstream on
+    // Windows; MH4N_RING_MEMORY=device in the environment puts it back)
+    for (const auto& [name, value] : {std::pair{"MH4U_PACE", "vblank"}, {"MH4U_LIMITER_SLEEP", "1"},
+             {"MH4N_RENDER_QUEUE_SWAPS", "1"}, {"MH4U_JOB_POLL_US", "200"}, {"MH4N_IO_LATENCY_SCALE", "25"},
+             {"MH4N_RING_MEMORY", "host"}}) {
+        setenv(name, value, 0);
+    }
 }
 
 }  // namespace linux_port

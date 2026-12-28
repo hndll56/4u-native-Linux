@@ -974,6 +974,7 @@ void Ui::DrawTabGraphics(Settings& s, bool& dirty) {
         ImGui::EndCombo();
     }
     dirty |= ImGui::Checkbox("Full stats (longest frame, memory)", &s.stats_full);
+    dirty |= ImGui::Checkbox("Renderer on its own thread (next game start)", &s.render_thread);
 
     // 6. Performance
     ImGui::SeparatorText("Performance & Frame Pacing");
