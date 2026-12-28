@@ -90,6 +90,12 @@ Synthetic profile: run make_linux_screen_program.py /tmp/scr, then Add existing 
 ## Heavenfall integration and hardening (2026-12-27)
 See docs/LINUX_CHANGES.md (changes, test results, open problems) and docs/HEAVENFALL_LINUX.md. No game files used.
 
+## Comprehensive Audit & Real-Hardware Boot Validation (2026-12-28, `parity` branch)
+Audited on Arch Linux (Intel N100 / Mesa 26.3.2 / `niri` Wayland + XWayland / PipeWire 1.6.12 / SDL3 3.4.22).
+Real MH4U + Heavenfall Beta booted cleanly (`242` screen updates in `4058.3 ms`, ~59.6 FPS; pipeline cache 397 keys + 4895 KiB loaded, 0 failed), and prior user session ran `46.8 s` (`2800` updates) with PipeWire audio.
+Open issues found: **post-shutdown exit hang (BUG-01)**, SDL3 selecting `x11` over native `wayland` (BUG-02), and `unimplemented svc 0x94 at 0x011611D8` (BUG-03). Interactive village/combat/save-persistence gameplay remains **BLOCKED** pending human play-testing.
+Full reports: `LINUX_PORT_AUDIT.md`, `LINUX_TEST_RESULTS.md`, `LINUX_GAMEPLAY_TEST_REPORT.md`, `LINUX_FEATURE_PARITY.md`, `LINUX_VULKAN_AUDIT.md`, `LINUX_PERFORMANCE_REPORT.md`, `LINUX_COMPATIBILITY.md`, `LINUX_REMAINING_WORK.md`.
+
 ## Parity work (2026-12-28)
 See docs/LINUX_FEATURE_PARITY_MASTERPLAN.md and docs/LINUX_PERFORMANCE_REPORT.md.
 - Added: game options (mh4u.ini), colour and vignette, low-end presets, GPU choice, controller remap and test,

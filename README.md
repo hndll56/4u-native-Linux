@@ -172,7 +172,15 @@ python3 -m pytest mh4n/tools/tests
 
 ## Documentation
 
-- [docs/LINUX_FEATURE_PARITY_MASTERPLAN.md](docs/LINUX_FEATURE_PARITY_MASTERPLAN.md) — feature parity matrix & remaining work
+- [LINUX_PORT_AUDIT.md](LINUX_PORT_AUDIT.md) — comprehensive technical audit (`parity` branch)
+- [LINUX_TEST_RESULTS.md](LINUX_TEST_RESULTS.md) — build & automated test results
+- [LINUX_GAMEPLAY_TEST_REPORT.md](LINUX_GAMEPLAY_TEST_REPORT.md) — real MH4U boot & blocked gameplay checks
+- [LINUX_FEATURE_PARITY.md](LINUX_FEATURE_PARITY.md) — Windows vs Linux feature parity matrix
+- [LINUX_VULKAN_AUDIT.md](LINUX_VULKAN_AUDIT.md) — Vulkan renderer & GPU presentation assessment
+- [LINUX_PERFORMANCE_REPORT.md](LINUX_PERFORMANCE_REPORT.md) — hardware boot & CPU post-processing benchmarks
+- [LINUX_COMPATIBILITY.md](LINUX_COMPATIBILITY.md) — tested vs untested Linux distros, GPUs & drivers
+- [LINUX_REMAINING_WORK.md](LINUX_REMAINING_WORK.md) — prioritized roadmap (P0–P3)
+- [docs/LINUX_FEATURE_PARITY_MASTERPLAN.md](docs/LINUX_FEATURE_PARITY_MASTERPLAN.md) — feature parity masterplan
 - [docs/LINUX_PERFORMANCE_REPORT.md](docs/LINUX_PERFORMANCE_REPORT.md) — CPU post-processing & FXAA optimization benchmarks
 - [docs/LINUX_CHANGES.md](docs/LINUX_CHANGES.md) — latest changes, test results & open problems
 - [docs/HEAVENFALL_LINUX.md](docs/HEAVENFALL_LINUX.md) — Heavenfall integration details
