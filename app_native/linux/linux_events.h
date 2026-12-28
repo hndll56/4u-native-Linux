@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstdlib>
 
+#include "core/settings.h"
 #include "input/input_mapper.h"
 
 namespace linux_port {
@@ -80,6 +81,60 @@ inline void ApplyDeadzone(::App::InputEvent& e, int left, int right) {
     const int size = std::abs(e.value);
     const int out = size <= zone ? 0 : (size - zone) * 32767 / (32767 - zone);
     e.value = e.value < 0 ? -std::min(out, 32767) : std::min(out, 32767);
+}
+
+// The name a key, mouse button or wheel step is bound by (the runtime's names); empty for anything else.
+inline std::string BindingName(const SDL_Event& e) {
+    if (e.type == SDL_EVENT_KEY_DOWN) {
+        const char* key = SDL_GetScancodeName(e.key.scancode);
+        return key ? key : "";
+    }
+    if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+        const char* buttons[] = {"Mouse Left", "Mouse Middle", "Mouse Right", "Mouse 4", "Mouse 5"};
+        if (e.button.button >= 1 && e.button.button <= 5) return buttons[e.button.button - 1];
+    }
+    if (e.type == SDL_EVENT_MOUSE_WHEEL && e.wheel.y != 0) return e.wheel.y > 0 ? "Wheel Up" : "Wheel Down";
+    return {};
+}
+
+// The controller's buttons by SDL_GamepadButton number (guide is left alone).
+struct PadName {
+    const char* id;
+    const char* label;
+    int button;
+};
+inline constexpr PadName kPadButtons[] = {{"a", "South (A / Cross)", 0}, {"b", "East (B / Circle)", 1},
+    {"x", "West (X / Square)", 2}, {"y", "North (Y / Triangle)", 3}, {"back", "Back / Share", 4},
+    {"start", "Start / Options", 6}, {"leftstick", "Left stick click", 7}, {"rightstick", "Right stick click", 8},
+    {"leftshoulder", "L1 / LB", 9}, {"rightshoulder", "R1 / RB", 10}, {"dpup", "D-pad up", 11},
+    {"dpdown", "D-pad down", 12}, {"dpleft", "D-pad left", 13}, {"dpright", "D-pad right", 14}};
+
+// The player's controller settings, applied to an event before the runtime's mapper: deadzone (by physical stick),
+// then button roles, stick and trigger swaps, camera inversion.
+inline void ApplyPadSettings(::App::InputEvent& e, const Settings& s) {
+    using Type = ::App::InputEvent::Type;
+    ApplyDeadzone(e, s.deadzone_left, s.deadzone_right);
+    if (e.type == Type::PadButton) {
+        for (const PadName& from : kPadButtons) {
+            if (from.button != e.button) continue;
+            const auto it = s.pad.find(from.id);
+            if (it == s.pad.end() || it->second.empty()) return;
+            for (const PadName& to : kPadButtons) {
+                if (it->second == to.id) {
+                    e.button = to.button;
+                    return;
+                }
+            }
+            if (it->second == "off") e = ::App::InputEvent{};
+            return;
+        }
+    } else if (e.type == Type::PadAxis) {
+        if (s.swap_sticks && e.axis >= 0 && e.axis < 4) e.axis ^= 2;
+        if (s.swap_triggers && (e.axis == 4 || e.axis == 5)) e.axis ^= 1;
+        if ((e.axis == 2 && s.invert_camera_x) || (e.axis == 3 && s.invert_camera_y)) {
+            e.value = std::min(-e.value, 32767);
+        }
+    }
 }
 
 }  // namespace linux_port

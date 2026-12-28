@@ -50,6 +50,10 @@ void ApplyFxaaRgba(std::vector<uint8_t>& rgba, int width, int height,
 // Applies brightness/contrast/gamma LUT in-place to an RGBA8 image.
 void ApplyColorGradeRgba(std::vector<uint8_t>& rgba, float brightness, float contrast, float gamma);
 
+// The Windows colour filter (colour_filter.h: gamma, then one affine map) applied on the CPU to an RGBA8 image.
+// Alpha is kept. Does nothing when every control is 0.
+void ApplyColourAdjustRgba(std::vector<uint8_t>& rgba, const ColourAdjust& colour);
+
 // Manages one screen's internal render target buffer + SDL_Texture with safe lazy reallocation.
 class ScreenTarget {
 public:

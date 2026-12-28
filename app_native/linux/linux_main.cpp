@@ -1,4 +1,5 @@
 // The desktop Linux app (unofficial): the MH4U launcher and the native runtime on its own thread (linux_session).
+#include <fstream>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
@@ -16,6 +17,9 @@
 #include <string>
 #include <vector>
 
+#include "vignette.h"
+#include "core/game_options.h"
+#include "core/saves.h"
 #include "config.h"
 #include "core/graphics_config.h"
 #include "core/heavenfall.h"
@@ -100,6 +104,12 @@ bool Parse(int argc, char** argv, Args* args) {
 
 ::App::Config InputConfig(const linux_port::Settings& s) {
     ::App::Config config = ::App::Defaults();
+    config.mouse_sensitivity = s.mouse_sensitivity;
+    config.mouse_vertical = s.mouse_vertical;
+    config.mouse_deadzone = s.mouse_deadzone;
+    config.mouse_invert_x = s.mouse_invert_x;
+    config.mouse_invert_y = s.mouse_invert_y;
+    config.input_mode = s.input_mode;
     for (size_t i = 0; i < linux_port::kBindings.size(); ++i) {
         if (s.keys[i].empty()) continue;
         if (::App::Input::KeyCodes(s.keys[i]).empty()) {
@@ -247,6 +257,9 @@ int main(int argc, char** argv) {
         linux_port::RuntimeStats stats;
         mh4n::u64 rate_count = 0;
         Uint64 rate_at = SDL_GetTicks();
+        Uint64 picture_at = SDL_GetTicksNS();
+        mh4n::u64 picture_count = 0;
+        double longest_ms = 0, shown_longest_ms = 0, memory_mb = 0;
         Uint64 frame_start_ns = SDL_GetTicksNS();
 
         auto apply = [&] {
@@ -257,6 +270,16 @@ int main(int argc, char** argv) {
             mh4n::gpu::native::SetMipmaps(settings.mipmaps);
             mh4n::gpu::native::SetPs1Geometry(settings.ps1_geometry);
             mh4n::gpu::native::SetPs1Textures(std::clamp(settings.ps1_textures, 0, 6));
+        };
+        const char* env_device = std::getenv("MH4N_VULKAN_DEVICE");
+        const std::string outer_device = env_device ? env_device : "";
+        auto prepare_start = [&](const std::filesystem::path& user_dir) {
+            std::string why;
+            if (!linux_port::WriteGameOptions(user_dir, settings.game, &why)) Log("game options: " + why, true);
+            linux_port::RecoverSave(user_dir);
+            const std::string device = settings.vulkan_device.empty() ? outer_device : settings.vulkan_device;
+            if (device.empty()) unsetenv("MH4N_VULKAN_DEVICE");
+            else setenv("MH4N_VULKAN_DEVICE", device.c_str(), 1);
         };
         auto release_touch = [&] {
             if (touching) session.SetTouch(std::nullopt);
@@ -287,6 +310,7 @@ int main(int argc, char** argv) {
                 std::lock_guard lock(g_log_mutex);
                 g_errors.clear();
             }
+            prepare_start(run.user_dir.empty() ? paths.user : run.user_dir);
             if (runtime_args.empty() || !session.Start(runtime_args)) {
                 Log(error.empty() ? "a game is already running" : error, true);
                 ui.Error(error);
@@ -350,6 +374,7 @@ int main(int argc, char** argv) {
                     "--mipmaps", effective.mipmaps ? "on" : "off",
                 });
             }
+            prepare_start(user);
             playing = session.Start(a);
             session_started_at = SDL_GetTicks();
         }
@@ -401,7 +426,7 @@ int main(int argc, char** argv) {
                 }
                 if (!playing || menu) ImGui_ImplSDL3_ProcessEvent(&event);
                 ::App::InputEvent input = linux_port::ToInputEvent(event);
-                linux_port::ApplyDeadzone(input, settings.deadzone_left, settings.deadzone_right);
+                linux_port::ApplyPadSettings(input, settings);
                 const bool touch_candidate = !mapper.OnEvent(input) && playing && !menu;
                 SDL_Event at = event;
                 SDL_ConvertEventToRenderCoordinates(renderer, &at);
@@ -425,6 +450,12 @@ int main(int argc, char** argv) {
                 if (relative) release_touch();
             }
 
+            if (playing && screens.count != picture_count) {
+                const Uint64 at_ns = SDL_GetTicksNS();
+                longest_ms = std::max(longest_ms, static_cast<double>(at_ns - picture_at) / 1e6);
+                picture_at = at_ns;
+                picture_count = screens.count;
+            }
             const Uint64 now_ms = SDL_GetTicks();
             if (now_ms - rate_at >= 500) {
                 const double elapsed_ms = static_cast<double>(now_ms - rate_at);
@@ -436,6 +467,12 @@ int main(int argc, char** argv) {
                 }
                 stats.frame_time_ms = stats.fps > 0.01 ? (1000.0 / stats.fps) : 0.0;
                 rate_at = now_ms;
+                shown_longest_ms = longest_ms;
+                longest_ms = 0;
+                std::ifstream status("/proc/self/status");
+                for (std::string line; std::getline(status, line);) {
+                    if (line.rfind("VmRSS:", 0) == 0) memory_mb = std::atof(line.c_str() + 6) / 1024.0;
+                }
             }
 
             // Clear letterbox/pillarbox margins in deep wood tone
@@ -459,6 +496,8 @@ int main(int argc, char** argv) {
                 if (top.Texture() != nullptr) {
                     const SDL_FRect dst{layout.top.x, layout.top.y, layout.top.w, layout.top.h};
                     SDL_RenderTexture(renderer, top.Texture(), nullptr, &dst);
+                    vignette_set(settings.vignette);
+                    vignette_draw(renderer, dst);  // over the game picture, under the menus
                 }
                 SDL_SetRenderClipRect(renderer, nullptr);
             } else {
@@ -498,6 +537,9 @@ int main(int argc, char** argv) {
                 ImGui::TextColored(linux_port::theme::kGoldBright, "%.1f FPS  (%.1f ms)  |  %dx%d  %s",
                                    stats.fps, stats.frame_time_ms, stats.internal_top_w, stats.internal_top_h,
                                    linux_port::FormatScale(settings.render_scale).c_str());
+                if (settings.stats_full) {
+                    ImGui::Text("Longest frame %.1f ms  |  Memory %.0f MB", shown_longest_ms, memory_mb);
+                }
                 ImGui::End();
             }
             ImGui::Render();

@@ -1,5 +1,10 @@
 #include "linux_ui.h"
 
+#include "core/game_options.h"
+#include "core/saves.h"
+#include "linux_events.h"
+#include "vulkan_devices.h"
+
 #include <imgui.h>
 
 #include <algorithm>
@@ -73,6 +78,8 @@ const char* PresetLabel(const std::string& p) {
     if (p == "quality") return "Quality";
     if (p == "ultra") return "Ultra";
     if (p == "custom") return "Custom";
+    if (p == "toaster") return "Toaster";
+    if (p == "low-end") return "Low-end";
     return "Balanced";
 }
 
@@ -248,18 +255,30 @@ void Ui::Save(Requests* out) {
 }
 
 bool Ui::TakeKey(const SDL_Event& event) {
-    if (binding_ < 0 || event.type != SDL_EVENT_KEY_DOWN) return false;
-    if (event.key.key != SDLK_ESCAPE) {
-        const char* name = SDL_GetScancodeName(event.key.scancode);
-        if (name != nullptr && *name != '\0') {
-            Settings& target = draft_active_ ? draft_ : *settings_;
-            target.keys[binding_] = name;
-            if (draft_active_) {
-                draft_dirty_ = true;
-            } else {
-                std::string error;
-                if (!SaveSettings(paths_->config_file, *settings_, &error)) error_ = error;
-            }
+    if (binding_ < 0) return false;
+    if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) {
+        binding_ = -1;
+        return true;
+    }
+    if (event.type != SDL_EVENT_KEY_DOWN && event.type != SDL_EVENT_MOUSE_BUTTON_DOWN &&
+        event.type != SDL_EVENT_MOUSE_WHEEL) {
+        return false;
+    }
+    const std::string name = BindingName(event);
+    if (!name.empty()) {
+        Settings& target = draft_active_ ? draft_ : *settings_;
+        std::string& keys = target.keys[binding_];
+        if (binding_add_) {
+            if (keys.empty()) keys = ::App::Defaults().keys[kBindings[binding_].button];
+            keys += keys.empty() ? name : " | " + name;
+        } else {
+            keys = name;
+        }
+        if (draft_active_) {
+            draft_dirty_ = true;
+        } else {
+            std::string error;
+            if (!SaveSettings(paths_->config_file, *settings_, &error)) error_ = error;
         }
     }
     binding_ = -1;
@@ -719,7 +738,7 @@ void Ui::DrawSettings(Requests* out, const RuntimeStats& stats, const std::deque
     struct TabItem { const char* name; SettingsTab id; };
     const TabItem tabs[] = {{"Graphics", SettingsTab::Graphics}, {"Audio", SettingsTab::Audio},
                             {"Controls", SettingsTab::Controls}, {"Mods", SettingsTab::Mods},
-                            {"System", SettingsTab::System}};
+                            {"System", SettingsTab::System}, {"Saves", SettingsTab::Saves}};
     for (const auto& t : tabs) {
         const bool selected = settings_tab_ == t.id;
         if (selected) {
@@ -741,6 +760,7 @@ void Ui::DrawSettings(Requests* out, const RuntimeStats& stats, const std::deque
     case SettingsTab::Audio: DrawTabAudio(s, dirty); break;
     case SettingsTab::Controls: DrawTabControls(s, dirty); break;
     case SettingsTab::Mods: DrawTabMods(); break;
+    case SettingsTab::Saves: DrawTabSaves(); break;
     case SettingsTab::System: DrawTabSystem(s, dirty, stats, errors); break;
     }
     ImGui::EndChild();
@@ -767,7 +787,12 @@ void Ui::DrawSettings(Requests* out, const RuntimeStats& stats, const std::deque
     ImGui::SameLine();
     if (ImGui::Button("Reset to Default", ImVec2(145.0f, 36.0f))) {
         const std::string last = draft_.last_profile;
+        const auto chosen = draft_.game;
+        const auto presets = draft_.colour_presets;
         draft_ = Settings{};
+        draft_.colour_presets = presets;  // the player's own slots are kept
+        // a key already written to mh4u.ini is put back to the game's own, not left behind
+        for (const auto& [key, value] : chosen) draft_.game[key] = FindGameOption(key)->values[0];
         draft_.last_profile = last;
         dirty = true;
     }
@@ -778,7 +803,7 @@ void Ui::DrawTabGraphics(Settings& s, bool& dirty) {
     ImGui::Separator();
     ImGui::Text("Graphics Preset:");
     ImGui::SameLine();
-    for (const char* preset : {"performance", "balanced", "quality", "ultra"}) {
+    for (const char* preset : {"toaster", "low-end", "performance", "balanced", "quality", "ultra"}) {
         const bool active = (s.graphics_preset == preset);
         if (active) theme::PushGoldButton();
         if (ImGui::SmallButton(PresetLabel(preset))) {
@@ -874,6 +899,82 @@ void Ui::DrawTabGraphics(Settings& s, bool& dirty) {
         dirty |= ImGui::SliderFloat("Gamma", &s.gamma, 0.5f, 2.2f, "%.2f");
     }
 
+    // Colour: the same controls, ranges and math as Windows (Graphics & Audio > Colour). Not part of the presets.
+    ImGui::SeparatorText("Colour");
+    for (const ColourControl& c : kColourControls) {
+        ImGui::PushID(c.key);
+        dirty |= ImGui::SliderInt(c.label, &(s.colour.*c.value), -c.max, c.max, "%d", ImGuiSliderFlags_AlwaysClamp);
+        ImGui::PopID();
+    }
+    dirty |= ImGui::SliderInt("Vignette", &s.vignette, 0, 100, "%d", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::Button("Reset colour")) {
+        s.colour = ColourAdjust{};
+        s.vignette = 0;
+        dirty = true;
+    }
+
+    ImGui::Text("Colour presets:");
+    for (int i = 0; i < 3; ++i) {
+        ImGui::PushID(100 + i);
+        std::string& slot = s.colour_presets[i];
+        ImGui::Text("Slot %d", i + 1);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Keep")) {
+            slot.clear();
+            for (const ColourControl& c : kColourControls) slot += (slot.empty() ? "" : ",") + std::to_string(s.colour.*c.value);
+            dirty = true;
+        }
+        ImGui::SameLine();
+        ImGui::BeginDisabled(slot.empty());
+        if (ImGui::SmallButton("Use")) {
+            const char* at = slot.c_str();
+            for (const ColourControl& c : kColourControls) {
+                char* end = nullptr;
+                s.colour.*c.value = std::clamp(static_cast<int>(std::strtol(at, &end, 10)), -c.max, c.max);
+                at = *end == ',' ? end + 1 : end;
+            }
+            dirty = true;
+        }
+        ImGui::EndDisabled();
+        ImGui::PopID();
+    }
+
+    ImGui::SeparatorText("Game options (take effect at the next game start)");
+    for (const GameOption& o : GameOptions()) {
+        const std::string now = s.game.count(o.key) ? s.game[o.key] : o.values[0];
+        if (ImGui::BeginCombo(o.label, now.c_str())) {
+            for (const char* v : o.values) {
+                if (ImGui::Selectable(v, now == v)) {
+                    s.game[o.key] = v;
+                    s.graphics_preset = "custom";
+                    dirty = true;
+                }
+            }
+            ImGui::EndCombo();
+        }
+    }
+    ImGui::TextDisabled("With Heavenfall on, settings the mod also has do not act.");
+
+    ImGui::SeparatorText("GPU");
+    if (!vulkan_listed_) {
+        vulkan_devices_ = VulkanDeviceNames();
+        vulkan_listed_ = true;
+    }
+    if (ImGui::BeginCombo("Vulkan device", s.vulkan_device.empty() ? "Automatic" : s.vulkan_device.c_str())) {
+        if (ImGui::Selectable("Automatic", s.vulkan_device.empty())) {
+            s.vulkan_device.clear();
+            dirty = true;
+        }
+        for (const std::string& name : vulkan_devices_) {
+            if (ImGui::Selectable(name.c_str(), s.vulkan_device == name)) {
+                s.vulkan_device = name;
+                dirty = true;
+            }
+        }
+        ImGui::EndCombo();
+    }
+    dirty |= ImGui::Checkbox("Full stats (longest frame, memory)", &s.stats_full);
+
     // 6. Performance
     ImGui::SeparatorText("Performance & Frame Pacing");
     dirty |= ImGui::SliderInt("Frame Limiter (0 = Unlimited)", &s.frame_limit, 0, 240);
@@ -911,9 +1012,17 @@ void Ui::DrawTabControls(Settings& s, bool& dirty) {
         ImGui::TextUnformatted(kBindings[i].label);
         ImGui::SameLine(140.0f);
         ImGui::TextColored(binding_ == static_cast<int>(i) ? theme::kGoldBright : theme::kParchment,
-                           "%s", binding_ == static_cast<int>(i) ? "Press a key (Esc: cancel)" : effective[i].c_str());
+                           "%s", binding_ == static_cast<int>(i) ? "Press a key or mouse button (Esc: cancel)" : effective[i].c_str());
         ImGui::SameLine(370.0f);
-        if (ImGui::SmallButton("Rebind")) binding_ = static_cast<int>(i);
+        if (ImGui::SmallButton("Rebind")) {
+            binding_ = static_cast<int>(i);
+            binding_add_ = false;
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Add")) {
+            binding_ = static_cast<int>(i);
+            binding_add_ = true;
+        }
         ImGui::SameLine();
         if (ImGui::SmallButton("Default")) {
             s.keys[i].clear();
@@ -936,6 +1045,140 @@ void Ui::DrawTabControls(Settings& s, bool& dirty) {
     ImGui::Spacing();
     dirty |= ImGui::SliderInt("Left Stick Deadzone %", &s.deadzone_left, 0, 90);
     dirty |= ImGui::SliderInt("Right Stick Deadzone %", &s.deadzone_right, 0, 90);
+    dirty |= ImGui::Checkbox("Invert camera left/right", &s.invert_camera_x);
+    dirty |= ImGui::Checkbox("Invert camera up/down", &s.invert_camera_y);
+    dirty |= ImGui::Checkbox("Swap sticks", &s.swap_sticks);
+    dirty |= ImGui::Checkbox("Swap triggers", &s.swap_triggers);
+
+    ImGui::SeparatorText("Controller buttons: each acts as");
+    for (const PadName& from : kPadButtons) {
+        const std::string now = s.pad.count(from.id) ? s.pad[from.id] : "";
+        const char* shown = now == "off" ? "Nothing" : from.label;
+        for (const PadName& to : kPadButtons) {
+            if (now == to.id) shown = to.label;
+        }
+        if (ImGui::BeginCombo(from.label, shown)) {
+            for (const PadName& to : kPadButtons) {
+                if (ImGui::Selectable(to.label, shown == to.label)) {
+                    s.pad[from.id] = std::string(to.id) == from.id ? "" : to.id;
+                    dirty = true;
+                }
+            }
+            if (ImGui::Selectable("Nothing", now == "off")) {
+                s.pad[from.id] = "off";
+                dirty = true;
+            }
+            ImGui::EndCombo();
+        }
+    }
+    if (ImGui::Button("Reset controller")) {
+        for (auto& [id, value] : s.pad) value.clear();
+        s.invert_camera_x = s.invert_camera_y = s.swap_sticks = s.swap_triggers = false;
+        s.deadzone_left = s.deadzone_right = 0;
+        dirty = true;
+    }
+
+    ImGui::SeparatorText("Controller test (raw input, then your deadzone)");
+    int count = 0;
+    SDL_JoystickID* test_ids = SDL_GetGamepads(&count);
+    if (count > 0) {
+        SDL_Gamepad* pad = SDL_GetGamepadFromID(test_ids[0]);
+        if (pad == nullptr) pad = SDL_OpenGamepad(test_ids[0]);
+        if (pad != nullptr) {
+            std::string pressed;
+            for (const PadName& b : kPadButtons) {
+                if (SDL_GetGamepadButton(pad, static_cast<SDL_GamepadButton>(b.button))) pressed += std::string(b.label) + "  ";
+            }
+            ImGui::TextWrapped("Pressed: %s", pressed.empty() ? "-" : pressed.c_str());
+            const char* axes[] = {"Left X", "Left Y", "Right X", "Right Y", "Left trigger", "Right trigger"};
+            for (int axis = 0; axis < 6; ++axis) {
+                const int raw = SDL_GetGamepadAxis(pad, static_cast<SDL_GamepadAxis>(axis));
+                ::App::InputEvent e;
+                e.type = ::App::InputEvent::Type::PadAxis;
+                e.axis = axis;
+                e.value = raw;
+                ApplyDeadzone(e, s.deadzone_left, s.deadzone_right);
+                ImGui::Text("%-13s raw %6d   game %6d", axes[axis], raw, e.value);
+            }
+        }
+    }
+    SDL_free(test_ids);
+
+    ImGui::SeparatorText("Mouse");
+    dirty |= ImGui::SliderInt("Sensitivity", &s.mouse_sensitivity, 1, 100);
+    dirty |= ImGui::SliderInt("Up/down speed %", &s.mouse_vertical, 10, 200);
+    dirty |= ImGui::SliderInt("Camera dead zone %", &s.mouse_deadzone, 0, 60);
+    dirty |= ImGui::Checkbox("Invert mouse X", &s.mouse_invert_x);
+    dirty |= ImGui::Checkbox("Invert mouse Y", &s.mouse_invert_y);
+    if (ImGui::BeginCombo("Input mode", s.input_mode.c_str())) {
+        for (const char* m : {"auto", "controller", "keyboard_mouse"}) {
+            if (ImGui::Selectable(m, s.input_mode == m)) {
+                s.input_mode = m;
+                dirty = true;
+            }
+        }
+        ImGui::EndCombo();
+    }
+}
+
+void Ui::DrawTabSaves() {
+    const std::filesystem::path root = paths_->user, backups = root.parent_path() / "save_backups";
+    const SaveInfo info = DescribeSave(root);
+    ImGui::TextColored(theme::kGoldBright, "SAVE DATA (shared folder)");
+    ImGui::Separator();
+    ImGui::TextWrapped("%s", root.string().c_str());
+    if (info.valid) ImGui::Text("Save found: %d hunter(s)", info.hunters);
+    else ImGui::TextUnformatted("No save yet.");
+
+    auto pick = [&](std::string* target) {
+        g_dialog_target = target;
+        SDL_ShowOpenFolderDialog(DialogDone, nullptr, window_, nullptr, false);
+    };
+    ImGui::BeginDisabled(!info.valid);
+    if (ImGui::Button("Back up now")) {
+        std::string why;
+        const auto made = BackupSave(root, backups, "manual", &why);
+        if (made.empty()) error_ = why;
+        else notice_ = "Backup made: " + made.string();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Export to folder...")) pick(&save_export_);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Import from folder...")) pick(&save_import_);
+
+    if (!save_export_.empty()) {
+        std::string why;
+        const auto made = ExportSave(root, save_export_, &why);
+        if (made.empty()) error_ = why;
+        else notice_ = "Exported to " + made.string();
+        save_export_.clear();
+    }
+    auto confirm = [&](std::string& source, const char* verb) {
+        if (source.empty()) return;
+        ImGui::PushID(verb);
+        Wrapped(theme::kCrimsonBright, std::string(verb) + " " + source + "? This replaces the current save (it is backed up first).");
+        if (ImGui::Button("Replace my save")) {
+            std::string why;
+            if (ImportSave(source, root, backups, &why)) notice_ = "Save replaced. The old one is in " + backups.string();
+            else error_ = why;
+            source.clear();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) source.clear();
+        ImGui::PopID();
+    };
+    confirm(save_import_, "Import");
+    confirm(save_restore_, "Restore");
+
+    ImGui::SeparatorText("Backups");
+    for (const auto& backup : ListBackups(backups)) {
+        ImGui::PushID(backup.c_str());
+        if (ImGui::SmallButton("Restore")) save_restore_ = backup.string();
+        ImGui::SameLine();
+        ImGui::TextUnformatted(backup.filename().c_str());
+        ImGui::PopID();
+    }
 }
 
 void Ui::DrawTabMods() {

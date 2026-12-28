@@ -48,7 +48,7 @@ struct Requests {
 class Ui {
 public:
     enum class Page { Dashboard, Heavenfall, Settings, About };
-    enum class SettingsTab { Graphics, Audio, Controls, Mods, System };
+    enum class SettingsTab { Graphics, Audio, Controls, Mods, System, Saves };
 
     Ui(SDL_Window* window, SDL_Renderer* renderer, Settings* settings, HeavenfallConfig* heavenfall,
        const AppPaths* paths, Preparation* preparation);
@@ -85,6 +85,7 @@ private:
     void DrawTabAudio(Settings& s, bool& dirty);
     void DrawTabControls(Settings& s, bool& dirty);
     void DrawTabMods();
+    void DrawTabSaves();
     void DrawTabSystem(Settings& s, bool& dirty, const RuntimeStats& stats, const std::deque<std::string>& errors);
 
     void CheckChosenFiles();
@@ -123,6 +124,10 @@ private:
     std::vector<std::string> check_lines_;
     bool checked_ = false, check_ok_ = false;
     int binding_ = -1;  // the binding waiting for a key
+    bool binding_add_ = false;  // add an alternative instead of replacing
+    std::vector<std::string> vulkan_devices_;
+    bool vulkan_listed_ = false;
+    std::string save_import_, save_export_, save_restore_;  // chosen folders, waiting for confirmation
     PrepareState last_state_ = PrepareState::Idle;
 };
 

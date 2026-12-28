@@ -229,6 +229,9 @@ void ApplyFxaaRgba(std::vector<uint8_t>& rgba, int width, int height,
     if (rgba.size() < bytes) return;
     scratch.assign(rgba.begin(), rgba.begin() + static_cast<ptrdiff_t>(bytes));
     const uint8_t* src = scratch.data();
+    static thread_local std::vector<float> luma;
+    luma.resize(static_cast<size_t>(width) * height);
+    for (size_t i = 0; i < luma.size(); ++i) luma[i] = Luma(src + i * 4);
 
     const float edge_threshold = quality == 0 ? 0.166f : (quality == 2 ? 0.063f : 0.125f);
     const float edge_threshold_min = quality == 0 ? 0.0625f : (quality == 2 ? 0.0312f : 0.045f);
@@ -238,12 +241,12 @@ void ApplyFxaaRgba(std::vector<uint8_t>& rgba, int width, int height,
 
     for (int y = 1; y < height - 1; ++y) {
         for (int x = 1; x < width - 1; ++x) {
-            const uint8_t* pM = SampleClamped(src, width, height, x, y);
-            const float lM = Luma(pM);
-            const float lNW = Luma(SampleClamped(src, width, height, x - 1, y - 1));
-            const float lNE = Luma(SampleClamped(src, width, height, x + 1, y - 1));
-            const float lSW = Luma(SampleClamped(src, width, height, x - 1, y + 1));
-            const float lSE = Luma(SampleClamped(src, width, height, x + 1, y + 1));
+            const float* at = luma.data() + static_cast<size_t>(y) * width + x;
+            const float lM = at[0];
+            const float lNW = at[-width - 1];
+            const float lNE = at[-width + 1];
+            const float lSW = at[width - 1];
+            const float lSE = at[width + 1];
 
             const float lMin = std::min(lM, std::min(std::min(lNW, lNE), std::min(lSW, lSE)));
             const float lMax = std::max(lM, std::max(std::max(lNW, lNE), std::max(lSW, lSE)));
@@ -302,6 +305,29 @@ void ApplyColorGradeRgba(std::vector<uint8_t>& rgba, float brightness, float con
     }
 }
 
+void ApplyColourAdjustRgba(std::vector<uint8_t>& rgba, const ColourAdjust& colour) {
+    if (colour_neutral(&colour)) return;
+    ColourMatrix m;
+    colour_matrix(&colour, &m);
+    // Integer arithmetic: the gamma curve in 1/16 steps of a byte, the matrix in Q12.
+    std::array<int32_t, 256> curve;
+    for (int i = 0; i < 256; ++i) {
+        curve[i] = static_cast<int32_t>(std::lround(std::pow(i / 255.0f, m.gamma) * 255.0f * 16.0f));
+    }
+    int32_t k[3][4];
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) k[i][j] = static_cast<int32_t>(std::lround(m.row[i][j] * 4096.0f));
+        k[i][3] = static_cast<int32_t>(std::lround(m.row[i][3] * 255.0f * 65536.0f)) + 32768;  // + rounding
+    }
+    for (size_t p = 0; p + 3 < rgba.size(); p += 4) {
+        const int32_t r = curve[rgba[p]], g = curve[rgba[p + 1]], b = curve[rgba[p + 2]];
+        for (int i = 0; i < 3; ++i) {
+            const int32_t v = (k[i][0] * r + k[i][1] * g + k[i][2] * b + k[i][3]) >> 16;
+            rgba[p + i] = static_cast<uint8_t>(std::clamp(v, 0, 255));
+        }
+    }
+}
+
 void ScreenTarget::Reset() {
     if (texture_ != nullptr) {
         SDL_DestroyTexture(texture_);
@@ -336,13 +362,14 @@ bool ScreenTarget::Update(SDL_Renderer* renderer,
         internal = ComputeInternalResolution(src_w, src_h, std::min(rs, 1.0), max_tex_dim);
     }
 
-    char sig[160];
+    char sig[256];
     std::snprintf(sig, sizeof sig, "%dx%d|%.1f|%s|%d|%s|%d|%.2f|%.2f|%.2f",
                   internal.width, internal.height, rs,
                   settings.aa_mode.c_str(), settings.aa_quality,
                   settings.scaling_filter.c_str(), settings.post_processing ? 1 : 0,
                   settings.brightness, settings.contrast, settings.gamma);
-    const std::string signature(sig);
+    std::string signature(sig);
+    for (const ColourControl& c : kColourControls) signature += '|' + std::to_string(settings.colour.*c.value);
     (void)dst_hint_w;
     (void)dst_hint_h;
 
@@ -358,12 +385,13 @@ bool ScreenTarget::Update(SDL_Renderer* renderer,
     const bool need_resample = (internal_w_ != src_w || internal_h_ != src_h);
     const bool need_fxaa = (settings.aa_mode == "fxaa");
     const bool need_grade = settings.post_processing;
+    const bool need_colour = !colour_neutral(&settings.colour);
 
     const uint8_t* upload_ptr = pixels->data();
     int upload_w = src_w;
     int upload_h = src_h;
 
-    if (need_resample || need_fxaa || need_grade) {
+    if (need_resample || need_fxaa || need_grade || need_colour) {
         if (need_resample) {
             work_.resize(static_cast<size_t>(internal_w_) * internal_h_ * 4);
             ResampleRgba(pixels->data(), src_w, src_h, work_.data(), internal_w_, internal_h_,
@@ -380,6 +408,7 @@ bool ScreenTarget::Update(SDL_Renderer* renderer,
         if (need_grade) {
             ApplyColorGradeRgba(work_, settings.brightness, settings.contrast, settings.gamma);
         }
+        ApplyColourAdjustRgba(work_, settings.colour);
         upload_ptr = work_.data();
     }
 

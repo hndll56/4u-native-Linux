@@ -14,7 +14,10 @@
 
 #include "core/installation.h"
 #include "core/preparation.h"
+#include "core/game_options.h"
 #include "core/game_source.h"
+#include "core/saves.h"
+#include "input.h"
 #include "core/graphics_config.h"
 #include "core/heavenfall.h"
 #include "core/kv_file.h"
@@ -26,6 +29,7 @@
 #include "linux_events.h"
 #include "linux_layout.h"
 #include "linux_paths.h"
+#include "vignette.h"
 
 namespace {
 
@@ -418,6 +422,163 @@ void TestRebuildKeepsLibrary(const fs::path& root) {
     Check(!fs::exists(code / ".rebuild-journal"), "journal removed");
 }
 
+// Colour and vignette: against colour_filter.h's own formula, through ScreenTarget, and in drawn pixels.
+void TestColourAndVignette() {
+    const int levels[] = {0, 1, 17, 64, 127, 128, 200, 254, 255};
+    std::vector<uint8_t> input;
+    for (int r : levels)
+        for (int g : levels)
+            for (int b : levels) input.insert(input.end(), {uint8_t(r), uint8_t(g), uint8_t(b), 77});
+
+    auto neutral = input;
+    linux_port::ApplyColourAdjustRgba(neutral, ColourAdjust{});
+    Check(neutral == input, "neutral colour leaves every byte");
+
+    int worst = 0;
+    bool alpha_kept = true;
+    const ColourAdjust cases[] = {{90, 0, 0, 0, 0, 0, 0}, {0, 100, -100, 0, 0, 0, 0}, {0, 0, 0, 100, 100, 0, 0},
+        {0, 0, 0, 0, 0, -100, 100}, {-180, -100, 100, -100, -100, 100, -100}, {180, 100, 100, 100, 100, 100, 100}};
+    for (const ColourAdjust& a : cases) {
+        ColourMatrix m;
+        colour_matrix(&a, &m);
+        auto out = input;
+        linux_port::ApplyColourAdjustRgba(out, a);
+        for (size_t p = 0; p < input.size(); p += 4) {
+            for (int i = 0; i < 3; ++i) {
+                float v = m.row[i][3];
+                for (int j = 0; j < 3; ++j) v += m.row[i][j] * std::pow(input[p + j] / 255.0f, m.gamma);
+                const int want = static_cast<int>(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
+                worst = std::max(worst, std::abs(want - out[p + i]));
+            }
+            alpha_kept = alpha_kept && out[p + 3] == 77;
+        }
+    }
+    Check(worst <= 1, "colour filter within 1/255 of colour_filter.h");
+    Check(alpha_kept, "colour filter keeps alpha");
+
+    linux_port::Settings s;
+    s.colour = {-30, 1, 2, 3, 4, 5, 6};
+    s.vignette = 55;
+    const auto back = linux_port::ParseSettings(linux_port::SettingsValues(s), nullptr);
+    Check(back.colour.hue == -30 && back.colour.gamma == 6 && back.vignette == 55, "colour settings round trip");
+
+    SDL_Surface* surface = SDL_CreateSurface(64, 32, SDL_PIXELFORMAT_RGBA32);
+    SDL_Renderer* renderer = surface ? SDL_CreateSoftwareRenderer(surface) : nullptr;
+    Check(renderer != nullptr, "software renderer");
+    if (renderer) {
+        const auto white = std::make_shared<const std::vector<uint8_t>>(64 * 32 * 4, uint8_t{255});
+        linux_port::ScreenTarget target;
+        linux_port::Settings draw;
+        auto pixel = [&](int x, int y, int vignette) {
+            Check(target.Update(renderer, white, 64, 32, draw, 4096), "screen update");
+            const SDL_FRect dst{0, 0, 64, 32};
+            SDL_RenderTexture(renderer, target.Texture(), nullptr, &dst);
+            vignette_set(vignette);
+            vignette_draw(renderer, dst);
+            SDL_FlushRenderer(renderer);
+            Uint8 r = 0, g = 0, b = 0, a = 0;
+            SDL_ReadSurfacePixel(surface, x, y, &r, &g, &b, &a);
+            return static_cast<int>(r);
+        };
+        Check(pixel(32, 16, 0) == 255, "drawn white");
+        draw.colour.brightness = -100;  // the same picture again: the change alone must redraw it
+        const int dim = pixel(32, 16, 0);
+        Check(dim >= 190 && dim <= 192, "brightness reaches the drawn picture");
+        draw.colour = {};
+        Check(pixel(0, 0, 100) < 120, "vignette darkens the corner");
+        Check(pixel(32, 16, 100) == 255, "vignette leaves the middle");
+        vignette_set(0);
+        target.Reset();
+        SDL_DestroyRenderer(renderer);
+    }
+    SDL_DestroySurface(surface);
+}
+
+void TestGameOptionsPadAndSaves(const fs::path& dir) {
+    fs::create_directories(dir / "opt");
+    Write(dir / "opt" / "mh4u.ini", "# mine\nbloom = off\nfov = 2\n");
+    std::string error;
+    Check(linux_port::WriteGameOptions(dir / "opt", {{"bloom", "on"}, {"fps", "30"}}, &error), "game options written");
+    std::ifstream in(dir / "opt" / "mh4u.ini");
+    const std::string ini{std::istreambuf_iterator<char>(in), {}};
+    Check(ini == "# mine\nbloom = on\nfov = 2\nfps = 30\npace = vblank\n", "only chosen keys change");
+
+    linux_port::Settings s;
+    linux_port::ApplyGraphicsPreset(&s, "toaster");
+    s.pad["a"] = "b";
+    s.pad["y"] = "off";
+    s.swap_sticks = s.invert_camera_y = true;
+    const auto back = linux_port::ParseSettings(linux_port::SettingsValues(s), nullptr);
+    Check(back.game == s.game && back.pad == s.pad && back.graphics_preset == "toaster" && back.swap_sticks,
+          "new settings round trip");
+    SDL_Event m{};
+    for (int b = 1; b <= 5; ++b) {
+        m.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+        m.button.button = static_cast<Uint8>(b);
+        Check(::App::Input::KeyCode(linux_port::BindingName(m)) != 0, "the runtime knows every mouse name");
+    }
+    m = {};
+    m.type = SDL_EVENT_MOUSE_WHEEL;
+    m.wheel.y = -1;
+    Check(::App::Input::KeyCode(linux_port::BindingName(m)) != 0, "the runtime knows the wheel name");
+    using Type = ::App::InputEvent::Type;
+    ::App::InputEvent e;
+    e.type = Type::PadButton;
+    e.button = 0;
+    linux_port::ApplyPadSettings(e, s);
+    Check(e.button == 1, "button remapped");
+    e.button = 3;
+    linux_port::ApplyPadSettings(e, s);
+    Check(e.type != Type::PadButton, "button turned off");
+    e = {};
+    e.type = Type::PadAxis;
+    e.axis = 1;
+    e.value = -32768;
+    linux_port::ApplyPadSettings(e, s);
+    Check(e.axis == 3 && e.value == 32767, "sticks swapped, camera inverted");
+
+    const fs::path zero = "00000000000000000000000000000000";
+    auto data = [&](const fs::path& root) {
+        return root / "sdmc" / "Nintendo 3DS" / zero / zero / "title" / "00040000" / "00126100" / "data" / "00000001";
+    };
+    auto make = [&](const fs::path& root, char fill) {
+        fs::create_directories(data(root));
+        Write(data(root) / "system", std::string(512, fill));
+        Write(data(root) / "user1", std::string(81408, fill));
+    };
+    auto first = [&](const fs::path& root) {
+        std::ifstream f(data(root) / "user1", std::ios::binary);
+        return static_cast<char>(f.get());
+    };
+    const fs::path mine = dir / "mine", other = dir / "other", backups = dir / "backups";
+    make(mine, 'A');
+    make(other, 'B');
+    Check(linux_port::DescribeSave(mine).hunters == 1, "save described");
+    Check(linux_port::ImportSave(other, mine, backups, &error), "import");
+    Check(first(mine) == 'B', "import replaced the save");
+    const auto kept = linux_port::ListBackups(backups);
+    Check(kept.size() == 1 && first(kept[0]) == 'A', "old save backed up");
+    Check(!kept.empty() && linux_port::ImportSave(kept[0], mine, backups, &error) && first(mine) == 'A', "restore");
+
+    Write(data(other) / "user1", "short");
+    Check(!linux_port::ImportSave(other, mine, backups, &error) && first(mine) == 'A', "bad file refused, save kept");
+    make(other, 'B');
+    fs::remove(data(other) / "user1");
+    fs::create_symlink(data(mine) / "user1", data(other) / "user1");
+    Check(!linux_port::ImportSave(other, mine, backups, &error) && first(mine) == 'A', "symlink refused");
+    fs::create_directories(dir / "out");
+    const auto exported = linux_port::ExportSave(mine, dir / "out", &error);
+    Check(!exported.empty() && first(exported) == 'A', "export");
+
+    // cut short after the old save was moved aside
+    const fs::path aside = mine / ".mh4u-old" / "00126100" / "data";
+    fs::create_directories(aside.parent_path());
+    fs::rename(data(mine), aside);
+    Write(mine / ".mh4u-swapping", "00126100");
+    linux_port::RecoverSave(mine);
+    Check(first(mine) == 'A' && !fs::exists(mine / ".mh4u-old"), "interrupted import recovered");
+}
+
 }  // namespace
 
 int main() {
@@ -434,6 +595,8 @@ int main() {
     TestInstallation(tmp);
     TestRebuildKeepsLibrary(tmp / "rebuild");
     TestXdgPaths();
+    TestColourAndVignette();
+    TestGameOptionsPadAndSaves(tmp / "parity");
 
     fs::remove_all(tmp);
     if (g_failed != 0) {

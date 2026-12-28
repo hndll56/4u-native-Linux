@@ -13,11 +13,16 @@ add_library(mh4u_linux_session STATIC ${CMAKE_CURRENT_LIST_DIR}/linux_session.cp
             ${CMAKE_CURRENT_LIST_DIR}/core/heavenfall_install.cpp ${CMAKE_CURRENT_LIST_DIR}/core/process.cpp
             ${CMAKE_CURRENT_LIST_DIR}/core/installation.cpp
             ${CMAKE_CURRENT_LIST_DIR}/core/file_ops.cpp ${CMAKE_CURRENT_LIST_DIR}/core/python_env.cpp
-            ${CMAKE_CURRENT_LIST_DIR}/graphics_pipeline.cpp)
+            ${CMAKE_CURRENT_LIST_DIR}/graphics_pipeline.cpp
+            ${CMAKE_CURRENT_LIST_DIR}/core/game_options.cpp ${CMAKE_CURRENT_LIST_DIR}/core/saves.cpp
+            ${CMAKE_CURRENT_LIST_DIR}/vulkan_devices.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/vignette.cpp)
 target_compile_features(mh4u_linux_session PUBLIC cxx_std_20)
 target_compile_options(mh4u_linux_session PRIVATE -Wall -Wextra)
-target_include_directories(mh4u_linux_session PUBLIC ${CMAKE_CURRENT_LIST_DIR} ${MH4N_DIR}/native/src)
+target_include_directories(mh4u_linux_session PUBLIC ${CMAKE_CURRENT_LIST_DIR} ${CMAKE_CURRENT_SOURCE_DIR}
+                           ${MH4N_DIR}/native/src)
 target_link_libraries(mh4u_linux_session PUBLIC mh4n::all mh4n::app SDL3::SDL3 ${CMAKE_DL_LIBS})
+target_include_directories(mh4u_linux_session PRIVATE ${MH4N_DIR}/native/third_party/vulkan/include)
 # (whole: the session registers its boot step from a static initialiser)
 set(session $<LINK_LIBRARY:WHOLE_ARCHIVE,mh4u_linux_session>)
 

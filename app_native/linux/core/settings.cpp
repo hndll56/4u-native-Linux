@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <map>
 
+#include "core/game_options.h"
 #include "core/graphics_config.h"
 
 namespace linux_port {
@@ -108,7 +109,40 @@ Settings ParseSettings(const KeyValues& values, std::vector<std::string>* warnin
     real_f("brightness", &s.brightness, -0.5f, 0.5f);
     real_f("contrast", &s.contrast, 0.5f, 2.0f);
     real_f("gamma", &s.gamma, 0.5f, 2.2f);
-    choice("graphics_preset", &s.graphics_preset, {"performance", "balanced", "quality", "ultra", "custom"});
+    for (const ColourControl& c : kColourControls) number(c.key, &(s.colour.*c.value), -c.max, c.max);
+    number("vignette", &s.vignette, 0, 100);
+    choice("graphics_preset", &s.graphics_preset,
+           {"performance", "balanced", "quality", "ultra", "low-end", "toaster", "custom"});
+    for (const GameOption& o : GameOptions()) {
+        std::string v;
+        if (!take(std::string("game.") + o.key, &v)) continue;
+        if (std::none_of(o.values.begin(), o.values.end(), [&](const char* a) { return v == a; })) {
+            bad(std::string("game.") + o.key, v);
+        } else {
+            s.game[o.key] = v;
+        }
+    }
+    for (int i = 0; i < 3; ++i) take("colour_preset" + std::to_string(i + 1), &s.colour_presets[i]);
+    take("vulkan_device", &s.vulkan_device);
+    flag("stats_full", &s.stats_full);
+    for (auto it = rest.begin(); it != rest.end();) {
+        if (it->first.rfind("pad.", 0) == 0) {
+            s.pad[it->first.substr(4)] = it->second;
+            it = rest.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    flag("invert_camera_x", &s.invert_camera_x);
+    flag("invert_camera_y", &s.invert_camera_y);
+    flag("swap_sticks", &s.swap_sticks);
+    flag("swap_triggers", &s.swap_triggers);
+    number("mouse_sensitivity", &s.mouse_sensitivity, 1, 100);
+    number("mouse_vertical", &s.mouse_vertical, 10, 200);
+    number("mouse_deadzone", &s.mouse_deadzone, 0, 60);
+    flag("mouse_invert_x", &s.mouse_invert_x);
+    flag("mouse_invert_y", &s.mouse_invert_y);
+    choice("input_mode", &s.input_mode, {"auto", "controller", "keyboard_mouse"});
 
     flag("audio", &s.audio);
     number("volume", &s.volume, 0, 100);
@@ -179,7 +213,24 @@ KeyValues SettingsValues(const Settings& s) {
     v["brightness"] = fmtf(s.brightness);
     v["contrast"] = fmtf(s.contrast);
     v["gamma"] = fmtf(s.gamma);
+    for (const ColourControl& c : kColourControls) v[c.key] = std::to_string(s.colour.*c.value);
+    v["vignette"] = std::to_string(s.vignette);
     v["graphics_preset"] = s.graphics_preset;
+    for (const auto& [key, value] : s.game) v["game." + key] = value;
+    for (int i = 0; i < 3; ++i) v["colour_preset" + std::to_string(i + 1)] = s.colour_presets[i];
+    v["vulkan_device"] = s.vulkan_device;
+    v["stats_full"] = flag(s.stats_full);
+    for (const auto& [key, value] : s.pad) v["pad." + key] = value;
+    v["invert_camera_x"] = flag(s.invert_camera_x);
+    v["invert_camera_y"] = flag(s.invert_camera_y);
+    v["swap_sticks"] = flag(s.swap_sticks);
+    v["swap_triggers"] = flag(s.swap_triggers);
+    v["mouse_sensitivity"] = std::to_string(s.mouse_sensitivity);
+    v["mouse_vertical"] = std::to_string(s.mouse_vertical);
+    v["mouse_deadzone"] = std::to_string(s.mouse_deadzone);
+    v["mouse_invert_x"] = flag(s.mouse_invert_x);
+    v["mouse_invert_y"] = flag(s.mouse_invert_y);
+    v["input_mode"] = s.input_mode;
 
     v["audio"] = flag(s.audio);
     v["volume"] = std::to_string(s.volume);
@@ -201,6 +252,24 @@ KeyValues SettingsValues(const Settings& s) {
 
 void ApplyGraphicsPreset(Settings* s, const std::string& preset) {
     if (!s) return;
+    if (preset == "low-end" || preset == "toaster") {
+        // As Windows' Low-end mode: frames before looks. Toaster: an even 30.
+        ApplyGraphicsPreset(s, "performance");
+        s->graphics_preset = preset;
+        s->render_scale = 1.0;
+        s->ps1_textures = 0;
+        for (const char* key : {"bloom", "motion_blur", "depth_of_field", "radial_blur", "haze", "antialiasing"}) {
+            s->game[key] = "off";
+        }
+        s->game["fps"] = preset == "toaster" ? "30" : "60";
+        return;
+    }
+    // Leaving a low-end preset puts those options back to the game's own.
+    if (s->graphics_preset == "low-end" || s->graphics_preset == "toaster") {
+        for (const char* key : {"bloom", "motion_blur", "depth_of_field", "radial_blur", "haze", "antialiasing", "fps"}) {
+            s->game[key] = FindGameOption(key)->values[0];
+        }
+    }
     if (preset == "performance") {
         s->graphics_preset = "performance";
         s->resolution_mode = "scale";

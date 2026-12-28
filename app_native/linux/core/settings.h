@@ -3,9 +3,11 @@
 #pragma once
 #include <array>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
+#include "colour_filter.h"  // shared with Windows and Android
 #include "core/kv_file.h"
 
 namespace linux_port {
@@ -60,6 +62,19 @@ struct Settings {
     float brightness = 0.0f;             // -0.5 .. +0.5
     float contrast = 1.0f;               // 0.5 .. 2.0
     float gamma = 1.0f;                  // 0.5 .. 2.2
+    ColourAdjust colour{};               // the Windows/Android colour filter; all 0 is neutral (no work done)
+    int vignette = 0;                    // 0..100, top screen (vignette.h)
+    std::map<std::string, std::string> game;      // chosen game options (core/game_options.h)
+    std::array<std::string, 3> colour_presets;     // "h,t,ti,b,c,s,g"; empty slot: ""
+    std::string vulkan_device;                     // empty: automatic (dedicated first)
+    bool stats_full = false;                       // the overlay also shows the longest frame and memory
+    // Controller: what each physical button acts as (SDL names; empty: itself; "off": nothing)
+    std::map<std::string, std::string> pad;
+    bool invert_camera_x = false, invert_camera_y = false, swap_sticks = false, swap_triggers = false;
+    // Keyboard and mouse (the runtime's App::Config)
+    int mouse_sensitivity = 50, mouse_vertical = 100, mouse_deadzone = 12;
+    bool mouse_invert_x = false, mouse_invert_y = false;
+    std::string input_mode = "auto";
     std::string graphics_preset = "balanced"; // performance, balanced, quality, ultra, custom
 
     // Audio
@@ -86,6 +101,20 @@ Settings ParseSettings(const KeyValues& values, std::vector<std::string>* warnin
 KeyValues SettingsValues(const Settings& settings);
 bool LoadSettings(const std::filesystem::path& file, Settings* out, std::vector<std::string>* warnings);
 bool SaveSettings(const std::filesystem::path& file, const Settings& settings, std::string* error);
+
+struct ColourControl {
+    const char* key;    // settings.ini key
+    const char* label;
+    int ColourAdjust::*value;
+    int max;            // range is -max..max
+};
+inline constexpr std::array<ColourControl, 7> kColourControls{{{"colour_hue", "Hue", &ColourAdjust::hue, COLOUR_HUE_MAX},
+    {"colour_temperature", "Temperature", &ColourAdjust::temperature, COLOUR_MAX},
+    {"colour_tint", "Tint", &ColourAdjust::tint, COLOUR_MAX},
+    {"colour_brightness", "Brightness", &ColourAdjust::brightness, COLOUR_MAX},
+    {"colour_contrast", "Contrast", &ColourAdjust::contrast, COLOUR_MAX},
+    {"colour_saturation", "Saturation", &ColourAdjust::saturation, COLOUR_MAX},
+    {"colour_gamma", "Gamma", &ColourAdjust::gamma, COLOUR_MAX}}};
 
 // Applies a named graphics preset ("performance", "balanced", "quality", "ultra", "recommended").
 void ApplyGraphicsPreset(Settings* s, const std::string& preset);

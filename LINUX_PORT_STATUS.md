@@ -89,3 +89,13 @@ Synthetic profile: run make_linux_screen_program.py /tmp/scr, then Add existing 
 
 ## Heavenfall integration and hardening (2026-12-27)
 See docs/LINUX_CHANGES.md (changes, test results, open problems) and docs/HEAVENFALL_LINUX.md. No game files used.
+
+## Parity work (2026-12-28)
+See docs/LINUX_FEATURE_PARITY_MASTERPLAN.md and docs/LINUX_PERFORMANCE_REPORT.md.
+- Added: game options (mh4u.ini), colour and vignette, low-end presets, GPU choice, controller remap and test,
+  mouse settings, mouse-button binding, Saves tab; faster FXAA.
+- Passed headless: mh4u-linux-core-test, mh4u-linux-test native-display, a direct run with the synthetic program in
+  which the runtime read the written mh4u.ini.
+- Not tested: a real game, a GPU, a controller, Wayland/X11, clicking through the new controls.
+- Not done: FSR 1, SGSR 1, HDR, frame generation, PC-only binds, control profiles, custom save folder.
+- Windows and Android sources are unchanged; neither was built.
