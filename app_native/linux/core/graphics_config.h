@@ -6,13 +6,16 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 
 namespace linux_port {
 
-inline constexpr double kRenderScaleMin = 0.2;
-inline constexpr double kRenderScaleMax = 4.0;
-inline constexpr double kRenderScaleStep = 0.1;
+// 3D resolution: 1x (0%) to 4.5x (100%, 1800x1080), in the native renderer's own steps of 1/8. Below 1x the
+// renderer still drew at 1x and the CPU shrank the picture afterwards (slower, not faster), so it is gone.
+inline constexpr double kRenderScaleMin = 1.0;
+inline constexpr double kRenderScaleMax = 4.5;
+inline constexpr double kRenderScaleStep = 0.125;
 inline constexpr double kRenderScaleDefault = 1.0;
 
 inline constexpr int kBaseTopWidth = 400;
@@ -37,22 +40,38 @@ struct ResolutionWarning {
     std::string message;
 };
 
-// Snaps scale to 0.1 increments and clamps strictly to [0.2, 4.0].
+// Snaps scale to eighths and clamps to [1.0, 4.5].
 // Non-finite inputs return kRenderScaleDefault (1.0).
 inline double NormalizeRenderScale(double scale) {
     if (!std::isfinite(scale)) return kRenderScaleDefault;
     const double clamped = std::clamp(scale, kRenderScaleMin, kRenderScaleMax);
-    const double snapped = std::round(clamped * 10.0) / 10.0;
+    const double snapped = std::round(clamped * 8.0) / 8.0;
     return std::clamp(snapped, kRenderScaleMin, kRenderScaleMax);
 }
 
-// Integer supersample factor handed to mh4n's native Vulkan renderer (--scale N).
-// Morton-tiled guest writeback requires an integer >= 1; fractional scales and
-// downscales (0.2..0.9) run exact internal-resolution targets in the compositor pipeline.
+// The whole-number scale kept in the settings' old "scale" key (memory estimate and older files).
 inline int NativeSupersampleFactor(double render_scale) {
     const double s = NormalizeRenderScale(render_scale);
     if (s <= 1.0 + 1e-6) return 1;
-    return std::clamp(static_cast<int>(std::ceil(s - 1e-6)), 1, 4);
+    return std::clamp(static_cast<int>(std::ceil(s - 1e-6)), 1, 5);
+}
+
+// mh4n's --scale takes eighths, so the chosen scale is passed as it is (2.5 renders 2.5x, not 3x).
+inline std::string NativeScaleText(double render_scale) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%g", NormalizeRenderScale(render_scale));
+    return buf;
+}
+
+// The "3D resolution" slider: 0..100 % over kRenderScaleMin..kRenderScaleMax.
+inline double PercentToScale(int percent) {
+    return NormalizeRenderScale(kRenderScaleMin +
+                                std::clamp(percent, 0, 100) / 100.0 * (kRenderScaleMax - kRenderScaleMin));
+}
+
+inline int ScaleToPercent(double scale) {
+    return static_cast<int>(std::lround((NormalizeRenderScale(scale) - kRenderScaleMin) /
+                                        (kRenderScaleMax - kRenderScaleMin) * 100.0));
 }
 
 // Computes exact internal render target dimensions from base dimensions and scale.
@@ -125,11 +144,9 @@ inline double ParseAspectRatio(const std::string& aspect, int custom_w = 16, int
     return 0.0;
 }
 
-// Formats a float scale like "1.0x", "2.5x", "0.2x".
+// Formats a scale like "1x", "2.5x", "3.625x".
 inline std::string FormatScale(double scale) {
-    char buf[32];
-    std::snprintf(buf, sizeof buf, "%.1fx", NormalizeRenderScale(scale));
-    return buf;
+    return NativeScaleText(scale) + "x";
 }
 
 // Validates a positive output window resolution.

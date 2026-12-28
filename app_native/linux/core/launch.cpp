@@ -23,11 +23,9 @@ std::vector<std::string> LaunchArgs(const Profile& profile, const Settings& s, c
         has_audio && s.audio ? "sdl" : "null", "--frames", "4000000000"};
     if (has_audio && s.audio) out.insert(out.end(), {"--volume", std::to_string(s.volume)});
     if (s.gpu == "native-display") {
-        const int native_scale = s.resolution_mode == "native"
-                                     ? 1
-                                     : NativeSupersampleFactor(s.render_scale);
+        const std::string native_scale = s.resolution_mode == "native" ? "1" : NativeScaleText(s.render_scale);
         out.insert(out.end(), {
-            "--scale", std::to_string(native_scale),
+            "--scale", native_scale,
             "--render-thread", s.render_thread ? "on" : "off",
             "--shadows", s.shadows ? "on" : "off",
             "--mipmaps", s.mipmaps ? "on" : "off",

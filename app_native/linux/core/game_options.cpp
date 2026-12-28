@@ -7,10 +7,10 @@ namespace linux_port {
 
 const std::vector<GameOption>& GameOptions() {
     static const std::vector<GameOption> options = {
-        {"fps", "Game frame rate cap (0 = game's own)", {"0", "30", "60", "90", "120", "144"}},
+        {"fps", "Game frame rate cap (0 = game's own)", {"60", "0", "30", "90", "120", "144"}},
         {"steady", "Steady frame rate", {"off", "on"}},
-        {"widescreen", "Widescreen", {"off", "16:9", "16:10", "21:9", "32:9"}},
-        {"hud_edges", "HUD at the screen's edges", {"off", "on"}},
+        {"widescreen", "Widescreen", {"16:9", "off", "16:10", "21:9", "32:9"}},
+        {"hud_edges", "HUD at the screen's edges", {"on", "off"}},
         {"hud_anchor", "HUD anchor", {"whole", "16:9", "21:9", "32:9"}},
         {"hud_size", "HUD size %", {"100", "90", "80", "70", "60"}},
         {"fov", "Field of view", {"1", "0.75", "1.25", "1.5", "2"}},
@@ -20,7 +20,7 @@ const std::vector<GameOption>& GameOptions() {
         {"depth_of_field", "Depth of field", {"off", "on"}},
         {"radial_blur", "Radial blur", {"on", "off"}},
         {"haze", "Heat haze", {"on", "off"}},
-        {"dither", "Dither pattern", {"on", "off"}},
+        {"dither", "Dither pattern", {"off", "on"}},
         {"effects", "Effects", {"on", "off"}},
         {"grass", "Grass", {"on", "off"}},
         {"stereo_3d", "Second 3D pass", {"off", "on"}}};

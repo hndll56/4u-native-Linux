@@ -178,28 +178,17 @@ bool ScreenResolutionCombo(const char* label, Settings& s) {
     return changed;
 }
 
-// The native renderer's whole-number --scale.
-bool InternalResolutionCombo(const char* label, Settings& s) {
-    const auto name = [](int n) {
-        return std::to_string(n) + "x (" + std::to_string(kBaseTopWidth * n) + "x" +
-               std::to_string(kBaseTopHeight * n) + ")";
-    };
-    bool changed = false;
-    const std::string current =
-        s.render_scale < 1.0 ? FormatScale(s.render_scale) : name(NativeSupersampleFactor(s.render_scale));
-    if (ImGui::BeginCombo(label, current.c_str())) {
-        for (int n = 1; n <= 4; ++n) {
-            if (ImGui::Selectable(name(n).c_str(), current == name(n))) {
-                s.render_scale = n;
-                s.scale = n;
-                s.resolution_mode = "scale";
-                s.graphics_preset = "custom";
-                changed = true;
-            }
-        }
-        ImGui::EndCombo();
-    }
-    return changed;
+// 3D resolution as 0..100 % (1x..4.5x).
+bool Resolution3dSlider(const char* label, Settings& s) {
+    int percent = ScaleToPercent(s.render_scale);
+    if (!ImGui::SliderInt(label, &percent, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp)) return false;
+    const double scale = PercentToScale(percent);
+    if (scale == s.render_scale) return false;
+    s.render_scale = scale;
+    s.scale = NativeSupersampleFactor(scale);
+    s.resolution_mode = "scale";
+    s.graphics_preset = "custom";
+    return true;
 }
 
 }  // namespace
@@ -456,9 +445,9 @@ void Ui::DrawDashboard(Requests* out, const PrepareStatus& status) {
     changed |= ScreenResolutionCombo("##screenres", *settings_);
     ImGui::SameLine();
     ImGui::TextColored(theme::kInk, "Screen");
-    changed |= InternalResolutionCombo("##internalres", *settings_);
+    changed |= Resolution3dSlider("##internalres", *settings_);
     ImGui::SameLine();
-    ImGui::TextColored(theme::kInk, "Internal");
+    ImGui::TextColored(theme::kInk, "3D res");
     changed |= ImGui::Checkbox("##vsync", &settings_->vsync);
     ImGui::SameLine();
     ImGui::TextColored(theme::kInk, "VSync");
@@ -816,8 +805,10 @@ void Ui::DrawTabGraphics(Settings& s, bool& dirty) {
     ImGui::NewLine();
     ImGui::Spacing();
 
-    dirty |= InternalResolutionCombo("Internal Resolution", s);
-    HelpTooltip("Resolution the 3D picture is drawn at (--scale). Applies the next time the game starts.");
+    dirty |= Resolution3dSlider("3D Resolution", s);
+    HelpTooltip("0% = 1x (400x240), 29% = 2x, 57% = 3x, 100% = 4.5x (1800x1080). Applies the next time the game starts.");
+    ImGui::TextDisabled("= %s (%dx%d)", FormatScale(s.render_scale).c_str(),
+                        static_cast<int>(kBaseTopWidth * s.render_scale), static_cast<int>(kBaseTopHeight * s.render_scale));
     dirty |= ScreenResolutionCombo("Screen Resolution", s);
     HelpTooltip("Size of the window or full screen mode. Auto follows the window. A tiling window manager "
                 "(niri, sway, ...) decides the size of tiled windows itself: use fullscreen or a floating window.");
@@ -857,6 +848,7 @@ void Ui::DrawTabGraphics(Settings& s, bool& dirty) {
         }
         ImGui::EndCombo();
     }
+    HelpTooltip("sharp-bilinear: sharp, on the GPU (recommended). lanczos: on the CPU, heavy on large windows.");
     dirty |= ImGui::Checkbox("VSync", &s.vsync);
     HelpTooltip("Synchronizes frame presentation with your monitor refresh rate to prevent tearing.");
     // 2. Anti-Aliasing
@@ -978,7 +970,7 @@ void Ui::DrawTabGraphics(Settings& s, bool& dirty) {
 
     // 6. Performance
     ImGui::SeparatorText("Performance & Frame Pacing");
-    dirty |= ImGui::SliderInt("Frame Limiter (0 = Unlimited)", &s.frame_limit, 0, 240);
+    dirty |= ImGui::SliderInt("Display limiter (0 = off; does not speed up or slow the game)", &s.frame_limit, 0, 240);
     if (ImGui::BeginCombo("Frame Pacing", s.frame_pacing.c_str())) {
         for (const char* fp : {"balanced", "low-latency", "power-saver"}) {
             if (ImGui::Selectable(fp, s.frame_pacing == fp)) {
@@ -1369,8 +1361,7 @@ void Ui::DrawTabSystem(Settings& s, bool& dirty, const RuntimeStats& stats, cons
     ImGui::Text("Max Texture Size:  %d x %d", caps_.max_texture_size, caps_.max_texture_size);
     ImGui::Text("Display Mode:      %dx%d @ %.1f Hz", caps_.display_w, caps_.display_h, caps_.display_refresh_hz);
     ImGui::Text("Content Scale:     %.2fx", caps_.content_scale);
-    ImGui::Text("Render Scale:      %s (native SS %dx)",
-                FormatScale(s.render_scale).c_str(), NativeSupersampleFactor(s.render_scale));
+    ImGui::Text("3D Resolution:     %d%% (%s)", ScaleToPercent(s.render_scale), FormatScale(s.render_scale).c_str());
     ImGui::Text("Internal Top:      %dx%d", stats.internal_top_w, stats.internal_top_h);
     ImGui::Text("Output Window:     %dx%d", stats.output_w, stats.output_h);
     ImGui::Text("FPS / Frame Time:  %.1f FPS / %.2f ms", stats.fps, stats.frame_time_ms);
@@ -1436,7 +1427,7 @@ void Ui::DrawGameMenu(Requests* out, const RuntimeStats& stats, const std::deque
         out->settings_changed = true;
     }
 
-    ImGui::TextDisabled("Internal resolution can be changed in the launcher before starting.");
+    ImGui::TextDisabled("3D resolution can be changed in the launcher before starting.");
 
     if (ImGui::BeginCombo("Aspect Ratio (live)", settings_->aspect_ratio.c_str())) {
         for (const char* ar : {"original", "4:3", "16:9", "16:10", "21:9", "stretch"}) {

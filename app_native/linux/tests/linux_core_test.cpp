@@ -58,35 +58,27 @@ std::string FakeElf() {
 }
 
 void TestGraphicsConfig() {
-    Check(std::fabs(linux_port::NormalizeRenderScale(0.05) - 0.2) < 1e-6, "render scale clamps low to 0.2x");
-    Check(std::fabs(linux_port::NormalizeRenderScale(9.9) - 4.0) < 1e-6, "render scale clamps high to 4.0x");
-    Check(std::fabs(linux_port::NormalizeRenderScale(1.24) - 1.2) < 1e-6, "render scale snaps to 0.1x");
-    Check(std::fabs(linux_port::NormalizeRenderScale(1.26) - 1.3) < 1e-6, "render scale rounds up at 0.05");
-    Check(std::fabs(linux_port::NormalizeRenderScale(std::numeric_limits<double>::quiet_NaN()) - 1.0) < 1e-6,
-          "render scale handles NaN");
+    Check(linux_port::NormalizeRenderScale(0.2) == 1.0, "old sub-1x scales clamp to 1x");
+    Check(linux_port::NormalizeRenderScale(9.9) == 4.5, "render scale clamps high to 4.5x");
+    Check(linux_port::NormalizeRenderScale(1.30) == 1.25, "render scale snaps to eighths");
+    Check(linux_port::NormalizeRenderScale(std::numeric_limits<double>::quiet_NaN()) == 1.0, "render scale handles NaN");
+    Check(linux_port::PercentToScale(0) == 1.0 && linux_port::PercentToScale(29) == 2.0 &&
+              linux_port::PercentToScale(57) == 3.0 && linux_port::PercentToScale(100) == 4.5,
+          "slider percent maps to 1x, 2x, 3x, 4.5x");
+    Check(linux_port::ScaleToPercent(3.0) == 57, "3x shows as 57%");
+    for (double s = 1.0; s <= 4.5; s += 0.125) {
+        Check(linux_port::PercentToScale(linux_port::ScaleToPercent(s)) == s, "every step survives the slider");
+    }
+    Check(linux_port::NativeScaleText(2.5) == "2.5" && linux_port::NativeScaleText(3.625) == "3.625",
+          "fractional scale reaches the renderer");
 
-    const auto r02 = linux_port::ComputeInternalResolution(400, 240, 0.2);
-    Check(r02.width == 80 && r02.height == 48, "0.2x of 400x240 is 80x48");
-    const auto r05 = linux_port::ComputeInternalResolution(400, 240, 0.5);
-    Check(r05.width == 200 && r05.height == 120, "0.5x of 400x240 is 200x120");
-    const auto r10 = linux_port::ComputeInternalResolution(400, 240, 1.0);
-    Check(r10.width == 400 && r10.height == 240, "1.0x of 400x240 is 400x240");
-    const auto r15 = linux_port::ComputeInternalResolution(400, 240, 1.5);
-    Check(r15.width == 600 && r15.height == 360, "1.5x of 400x240 is 600x360");
-    const auto r20 = linux_port::ComputeInternalResolution(400, 240, 2.0);
-    Check(r20.width == 800 && r20.height == 480, "2.0x of 400x240 is 800x480");
     const auto r30 = linux_port::ComputeInternalResolution(400, 240, 3.0);
     Check(r30.width == 1200 && r30.height == 720, "3.0x of 400x240 is 1200x720");
-    const auto r40 = linux_port::ComputeInternalResolution(400, 240, 4.0);
-    Check(r40.width == 1600 && r40.height == 960, "4.0x of 400x240 is 1600x960");
+    const auto r45 = linux_port::ComputeInternalResolution(400, 240, 4.5);
+    Check(r45.width == 1800 && r45.height == 1080, "4.5x of 400x240 is 1800x1080");
 
     const auto rclamp = linux_port::ComputeInternalResolution(400, 240, 4.0, 512);
     Check(rclamp.clamped && rclamp.width <= 512 && rclamp.height <= 512, "max texture dim clamping");
-
-    Check(linux_port::NativeSupersampleFactor(0.2) == 1, "SS factor for 0.2x is 1");
-    Check(linux_port::NativeSupersampleFactor(1.0) == 1, "SS factor for 1.0x is 1");
-    Check(linux_port::NativeSupersampleFactor(1.5) == 2, "SS factor for 1.5x is 2");
-    Check(linux_port::NativeSupersampleFactor(3.1) == 4, "SS factor for 3.1x is 4");
 
     Check(linux_port::EvaluateScaleImpact(1.0).high_gpu_load == false, "1.0x has no high load warning");
     Check(linux_port::EvaluateScaleImpact(2.0).high_gpu_load == true, "2.0x warns high GPU load");
@@ -196,9 +188,9 @@ void TestSettingsAndLaunch(const fs::path& tmp) {
 
     // Presets
     linux_port::ApplyGraphicsPreset(&loaded, "performance");
-    Check(!loaded.shadows && loaded.render_scale < 1.0, "performance preset lowers scale and disables shadows");
+    Check(!loaded.shadows && loaded.render_scale == 1.0, "performance preset lowers scale and disables shadows");
     linux_port::ApplyGraphicsPreset(&loaded, "ultra");
-    Check(loaded.shadows && loaded.render_scale == 4.0 && loaded.aa_mode == "none" &&
+    Check(loaded.shadows && loaded.render_scale == 4.5 && loaded.aa_mode == "none" &&
               loaded.scaling_filter == "sharp-bilinear",
           "ultra preset uses sharp 4x without blurry CPU FXAA");
 
@@ -221,7 +213,7 @@ void TestSettingsAndLaunch(const fs::path& tmp) {
         }
         return false;
     };
-    Check(has_pair("--scale", "3"), "LaunchArgs passes ceil(2.5)=3 as native SS");
+    Check(has_pair("--scale", "2.5"), "LaunchArgs passes 2.5 as it is");
     Check(has_pair("--shadows", "off"), "LaunchArgs passes --shadows off");
     Check(has_pair("--mipmaps", "off"), "LaunchArgs passes --mipmaps off");
     Check(has_pair("--target-textures", "on"), "LaunchArgs passes --target-textures on");

@@ -370,10 +370,22 @@ bool ScreenTarget::Update(SDL_Renderer* renderer,
                   settings.brightness, settings.contrast, settings.gamma);
     std::string signature(sig);
     for (const ColourControl& c : kColourControls) signature += '|' + std::to_string(settings.colour.*c.value);
-    (void)dst_hint_w;
-    (void)dst_hint_h;
+    // The window scales on the GPU: PIXELART is sharp bilinear (crisp texels, smooth edges between them).
+    // Shrinking needs plain linear.
+    const bool enlarging = dst_hint_w >= internal.width && dst_hint_h >= internal.height;
+    const SDL_ScaleMode mode = settings.scaling_filter == "nearest" ? SDL_SCALEMODE_NEAREST
+                               : settings.scaling_filter == "sharp-bilinear" && enlarging ? SDL_SCALEMODE_PIXELART
+                                                                                         : SDL_SCALEMODE_LINEAR;
+    // Lanczos has no GPU sampler: resample to the size on screen (CPU, costly).
+    Resolution target = internal;
+    if (settings.scaling_filter == "lanczos" && dst_hint_w > internal.width && dst_hint_h > internal.height) {
+        target.width = std::min(dst_hint_w, max_tex_dim);
+        target.height = std::min(dst_hint_h, max_tex_dim);
+        signature += "|L" + std::to_string(target.width) + "x" + std::to_string(target.height);
+    }
 
     if (pixels == last_keep_ && signature == last_signature_ && texture_ != nullptr) {
+        SDL_SetTextureScaleMode(texture_, mode);
         return true;
     }
 
@@ -382,7 +394,7 @@ bool ScreenTarget::Update(SDL_Renderer* renderer,
     internal_w_ = internal.width;
     internal_h_ = internal.height;
 
-    const bool need_resample = (internal_w_ != src_w || internal_h_ != src_h);
+    const bool need_resample = (target.width != src_w || target.height != src_h);
     const bool need_fxaa = (settings.aa_mode == "fxaa");
     const bool need_grade = settings.post_processing;
     const bool need_colour = !colour_neutral(&settings.colour);
@@ -393,11 +405,11 @@ bool ScreenTarget::Update(SDL_Renderer* renderer,
 
     if (need_resample || need_fxaa || need_grade || need_colour) {
         if (need_resample) {
-            work_.resize(static_cast<size_t>(internal_w_) * internal_h_ * 4);
-            ResampleRgba(pixels->data(), src_w, src_h, work_.data(), internal_w_, internal_h_,
+            work_.resize(static_cast<size_t>(target.width) * target.height * 4);
+            ResampleRgba(pixels->data(), src_w, src_h, work_.data(), target.width, target.height,
                          settings.scaling_filter);
-            upload_w = internal_w_;
-            upload_h = internal_h_;
+            upload_w = target.width;
+            upload_h = target.height;
         } else {
             work_.assign(pixels->begin(), pixels->begin() + static_cast<ptrdiff_t>(expected));
         }
@@ -424,8 +436,6 @@ bool ScreenTarget::Update(SDL_Renderer* renderer,
         tex_h_ = upload_h;
     }
 
-    const SDL_ScaleMode mode =
-        (settings.scaling_filter == "nearest") ? SDL_SCALEMODE_NEAREST : SDL_SCALEMODE_LINEAR;
     SDL_SetTextureScaleMode(texture_, mode);
 
     if (!SDL_UpdateTexture(texture_, nullptr, upload_ptr, upload_w * 4)) {

@@ -67,7 +67,7 @@ sudo cmake --install build-app --prefix /usr/local
 ### Single-Screen Architecture (Fixed & Unified)
 - The Linux port renders the **top gameplay screen only** (`ScreenMode::Single`), keeping menus accessible without a secondary touch window.
 - Fixed double-moved menus: `MH4U_SINGLE_SCREEN` is now automatically set to `"off"` when Heavenfall's code mod is active (since Heavenfall handles menu relocation itself) and `"1"` when running without it.
-- Separated **Screen Resolution** (window / fullscreen display mode via `SDL_GetClosestFullscreenDisplayMode`) from **Internal Resolution** (`--scale` `1x`–`4x`, applied at game start).
+- Separated **Screen Resolution** (window / fullscreen display mode via `SDL_GetClosestFullscreenDisplayMode`) from **3D Resolution** (`0–100%` slider mapping to `1x`–`4.5x` in `1/8` steps via native `--scale`, applied at game start).
 - Removed the redundant `F9` screen-swap path and bottom-screen texture uploads to reduce overhead.
 
 ### Heavenfall Mod Beta Integration
@@ -83,17 +83,17 @@ sudo cmake --install build-app --prefix /usr/local
 - In-game **Guild Menu (`Esc`)** with live toggles for **Shadows**, **Mipmaps**, **FXAA**, **Aspect Ratio**, and **Scaling Filter**, plus FPS/frame time and session timer.
 
 ### Real Graphics Pipeline & Game Options (`graphics_config.h`, `graphics_pipeline.{h,cpp}`, `core/game_options.{h,cpp}`)
-- **Internal Resolution** (`1x`–`4x` via native `--scale N`, applied at launch) and **Screen Resolution** (`Auto`, `1280x720`, `1280x800`, `1366x768`, `1600x900`, `1920x1080`, `2560x1440`, `3840x2160`).
+- **3D Resolution** (`0–100%` slider: `1x` `400x240` to `4.5x` `1800x1080` in `1/8` steps, passed directly as fractional `--scale` to the native renderer) and **Screen Resolution** (`Auto`, `1280x720`, `1280x800`, `1366x768`, `1600x900`, `1920x1080`, `2560x1440`, `3840x2160`).
 - **GPU Selection** (`vulkan_devices.{h,cpp}`): pick a specific Vulkan device via `MH4N_VULKAN_DEVICE`.
 - **Render Thread & Runtime Defaults** (`core/launch.{h,cpp}`): dedicated renderer thread is now **on by default** (saved as `renderer_thread`), with upstream Windows defaults applied unless overridden by env vars (`MH4U_PACE=vblank`, `MH4U_LIMITER_SLEEP=1`, `MH4N_RENDER_QUEUE_SWAPS=1`, `MH4U_JOB_POLL_US=200`, `MH4N_IO_LATENCY_SCALE=25`, `MH4N_RING_MEMORY=host`).
 - **Shadows & Mipmaps**: wired directly to the native renderer (`--shadows`, `--mipmaps`, live `SetShadows` / `SetMipmaps`).
 - **Anti-Aliasing (`FXAA`)**: optimized luminance-based edge smoothing (`Fast` / `Balanced` / `High`, computing luma once per pixel). *(MSAA/TAA are omitted because the PICA tiled rasterizer does not support them.)*
-- **Scaling Filters**: `nearest`, `linear`, `sharp-bilinear`, and separable `lanczos` (2-lobe windowed sinc).
+- **Scaling Filters**: `nearest`, `linear`, GPU `sharp-bilinear` (`SDL_SCALEMODE_PIXELART`), and CPU separable `lanczos` (resamples to screen size).
 - **Aspect Ratio**: `original`, `4:3`, `16:9`, `16:10`, `21:9`, `stretch`, and `custom` with letterboxing/pillarboxing and `SDL_SetRenderClipRect`.
 - **Colour & Vignette**: 7-control colour filter, 3 colour slots, and vignette post-processing (`colour_filter.h`, `vignette.cpp`).
 - **Game-side options (`mh4u.ini`)**: frame rate limit, steady frame rate, widescreen, HUD edges/anchor/size, FOV, game AA, bloom, motion blur, depth of field, radial blur, haze, dither, effects, grass, and second 3D pass.
 - **Presets**: `Low-end` and `Toaster` presets alongside `Performance`, `Balanced`, `Quality`, `Ultra`, and `Custom`.
-- **Display & Pacing**: `windowed`, `fullscreen`, `borderless`, VSync, frame limiter, pacing modes (`balanced` / `low-latency` / `power-saver`), and optional FPS overlay showing **actual presented window FPS** (drops honestly when CPU post-processing or GPU stalls) alongside **Game FPS** (`DisplayFrame::game_frame`), longest frame time, and RSS memory.
+- **Display & Pacing**: `windowed`, `fullscreen`, `borderless`, VSync, display limiter, pacing modes (`balanced` / `low-latency` / `power-saver`), skips redrawing unchanged pictures (10 Hz minimum for overlay), and optional FPS overlay showing **distinct game pictures FPS** (capped by `DisplayFrame::game_frame`), worst frame gap, Game loop rate, and RSS memory.
 
 ### Input, Controller & Save Management (`linux_events.h`, `core/saves.{h,cpp}`)
 - **Keyboard & Mouse**: rebind 14 buttons with key, mouse button, or wheel (multiple per button, duplicate warnings), plus mouse sensitivity, up/down speed, dead zone, invert X/Y, and input mode.

@@ -54,7 +54,7 @@ struct Settings {
     bool shadows = true;                 // native renderer: --shadows on|off (live toggleable via SetShadows)
     std::string aa_mode = "none";        // none, fxaa
     int aa_quality = 1;                  // 0 = fast, 1 = balanced, 2 = high (FXAA quality)
-    std::string scaling_filter = "linear"; // nearest, linear, sharp-bilinear, lanczos
+    std::string scaling_filter = "sharp-bilinear"; // nearest, linear, sharp-bilinear, lanczos
     bool mipmaps = true;                 // native renderer: --mipmaps on|off (live toggleable via SetMipmaps)
     int ps1_textures = 0;                // native renderer: 0..6 (0 = off / normal textures)
     bool ps1_geometry = false;           // native renderer: --ps1-geometry on|off

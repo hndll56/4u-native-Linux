@@ -255,13 +255,13 @@ int main(int argc, char** argv) {
 
         linux_port::ScreenTarget top;
         linux_port::RuntimeStats stats;
-        Uint64 presented_frames = 0;
-        Uint64 rate_presented = 0;
+        // new_frames: pictures the game really finished. A window present of an old picture is not a frame.
+        mh4n::u64 rate_new_frames = 0, seen_new_frames = 0, shown_new_frames = ~mh4n::u64{0};
+        Uint64 last_new_ns = 0;
         mh4n::u32 rate_game_frame = 0;
         bool game_frame_started = false;
         Uint64 rate_at_ns = SDL_GetTicksNS();
         Uint64 last_present_ns = rate_at_ns;
-        bool present_started = false;
         double longest_ms = 0, shown_longest_ms = 0, memory_mb = 0;
         Uint64 frame_start_ns = rate_at_ns;
 
@@ -329,12 +329,13 @@ int main(int argc, char** argv) {
             menu = false;
             active_profile_id = profile.id;
             session_started_at = SDL_GetTicks();
-            presented_frames = 0;
-            rate_presented = 0;
+            rate_new_frames = 0;
+            seen_new_frames = 0;
+            shown_new_frames = ~mh4n::u64{0};
+            last_new_ns = 0;
             rate_game_frame = 0;
             game_frame_started = false;
             rate_at_ns = SDL_GetTicksNS();
-            present_started = false;
             longest_ms = 0;
             shown_longest_ms = 0;
             stats.fps = 0;
@@ -383,7 +384,7 @@ int main(int argc, char** argv) {
             if (const auto profile_dir = linux_port::ProfileOfLibrary(p.code_lib); !profile_dir.empty()) {
                 select_library(p.code_lib, profile_dir, user);
             }
-            const int native_scale = linux_port::NativeSupersampleFactor(effective.render_scale);
+            const std::string native_scale = linux_port::NativeScaleText(effective.render_scale);
             std::vector<std::string> a = {
                 p.game_dir.string(), "--code", p.code_lib.string(), "--user", user, "--gpu",
                 effective.gpu, "--input-source", "live", "--input-latch", "none",
@@ -392,7 +393,7 @@ int main(int argc, char** argv) {
             };
             if (effective.gpu == "native-display") {
                 a.insert(a.end(), {
-                    "--scale", std::to_string(native_scale),
+                    "--scale", native_scale,
                     "--render-thread", effective.render_thread ? "on" : "off",
                     "--shadows", effective.shadows ? "on" : "off",
                     "--mipmaps", effective.mipmaps ? "on" : "off",
@@ -422,11 +423,13 @@ int main(int argc, char** argv) {
                                 settings.custom_aspect_w, settings.custom_aspect_h);
 
             SDL_Event event;
+            bool window_dirty = false;
             // In the launcher, sleep until something happens (a short limit keeps progress and pads alive).
             if (!playing && args.frames == 0) {
                 SDL_WaitEventTimeout(nullptr, preparation.Status().state == linux_port::PrepareState::Running ? 33 : 100);
             }
             while (SDL_PollEvent(&event)) {
+                if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST) window_dirty = true;
                 if (event.type == SDL_EVENT_QUIT) {
                     running = false;
                     continue;
@@ -478,21 +481,18 @@ int main(int argc, char** argv) {
             if (now_ns - rate_at_ns >= 500'000'000ULL) {
                 const double elapsed_s = static_cast<double>(now_ns - rate_at_ns) / 1e9;
                 if (playing) {
-                    // Actual displayed FPS: how many frames this window actually rendered & presented
-                    // (drops honestly when CPU FXAA/Lanczos or the GPU slows the window thread).
-                    stats.fps = static_cast<double>(presented_frames - rate_presented) / elapsed_s;
-                    rate_presented = presented_frames;
+                    // Real FPS: distinct game pictures. The game's own frame counter caps it, for the
+                    // renderer paths that hand over a fresh buffer at every VBlank.
+                    stats.fps = static_cast<double>(screens.new_frames - rate_new_frames) / elapsed_s;
+                    rate_new_frames = screens.new_frames;
+                    stats.game_fps = 0.0;
                     if (screens.game_frame > 0) {
-                        if (!game_frame_started) {
-                            game_frame_started = true;
-                            rate_game_frame = screens.game_frame;
-                            stats.game_fps = 0.0;
-                        } else if (screens.game_frame >= rate_game_frame) {
+                        if (game_frame_started && screens.game_frame > rate_game_frame) {
                             stats.game_fps = static_cast<double>(screens.game_frame - rate_game_frame) / elapsed_s;
-                            rate_game_frame = screens.game_frame;
+                            stats.fps = std::min(stats.fps, stats.game_fps);
                         }
-                    } else {
-                        stats.game_fps = stats.fps;
+                        game_frame_started = true;
+                        rate_game_frame = screens.game_frame;
                     }
                 } else {
                     stats.fps = ImGui::GetIO().Framerate;
@@ -507,6 +507,20 @@ int main(int argc, char** argv) {
                     if (line.rfind("VmRSS:", 0) == 0) memory_mb = std::atof(line.c_str() + 6) / 1024.0;
                 }
             }
+
+            if (playing && screens.new_frames != seen_new_frames) {
+                seen_new_frames = screens.new_frames;
+                if (last_new_ns != 0) longest_ms = std::max(longest_ms, static_cast<double>(now_ns - last_new_ns) / 1e6);
+                last_new_ns = now_ns;
+            }
+            // Nothing new to show: leave the iGPU and CPU to the game instead of drawing the same picture again
+            // (the overlay still refreshes 10 times a second).
+            if (playing && !menu && args.frames == 0 && screens.count > 0 && !window_dirty && !session.Done() &&
+                screens.new_frames == shown_new_frames && now_ns - last_present_ns < 100'000'000ULL) {
+                SDL_WaitEventTimeout(nullptr, settings.frame_pacing == "power-saver" ? 4 : 1);
+                continue;
+            }
+            shown_new_frames = screens.new_frames;
 
             // Clear letterbox/pillarbox margins in deep wood tone
             SDL_SetRenderDrawColor(renderer, 14, 10, 8, 255);
@@ -567,12 +581,11 @@ int main(int argc, char** argv) {
                 ImGui::Begin("##fps_hud", nullptr,
                              ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                  ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoFocusOnAppearing);
-                ImGui::TextColored(linux_port::theme::kGoldBright, "%.1f FPS  (%.1f ms)  |  %dx%d  %s",
-                                   stats.fps, stats.frame_time_ms, stats.internal_top_w, stats.internal_top_h,
+                ImGui::TextColored(linux_port::theme::kGoldBright, "%.1f FPS  (%.1f ms, worst %.0f ms)  |  %dx%d  %s",
+                                   stats.fps, stats.frame_time_ms, shown_longest_ms, stats.internal_top_w, stats.internal_top_h,
                                    linux_port::FormatScale(settings.render_scale).c_str());
                 if (settings.stats_full) {
-                    ImGui::Text("Game %.1f  |  Longest %.1f ms  |  Mem %.0f MB",
-                                stats.game_fps, shown_longest_ms, memory_mb);
+                    ImGui::Text("Game loop %.1f  |  Mem %.0f MB", stats.game_fps, memory_mb);
                 }
                 ImGui::End();
             }
@@ -596,15 +609,8 @@ int main(int argc, char** argv) {
                 Log(std::string("present: ") + SDL_GetError(), true);
                 running = false;
                 exit_code = 1;
-            } else if (playing && screens.count > 0) {
-                const Uint64 present_ns = SDL_GetTicksNS();
-                ++presented_frames;
-                if (present_started) {
-                    longest_ms = std::max(longest_ms, static_cast<double>(present_ns - last_present_ns) / 1e6);
-                }
-                present_started = true;
-                last_present_ns = present_ns;
             }
+            last_present_ns = SDL_GetTicksNS();
             if (last || requests.quit) running = false;
             if (requests.toggle_shadows) mh4n::gpu::native::SetShadows(requests.shadows_value);
             if (requests.toggle_mipmaps) mh4n::gpu::native::SetMipmaps(requests.mipmaps_value);

@@ -74,3 +74,16 @@ Existing Heavenfall installations are rebuilt. Rebuild the game's code library t
   drawn (the runtime still renders it). Heavenfall is always built with single screen.
 - "Screen Resolution" (window / full screen size) and "Internal Resolution" (--scale 1x-4x, applied at game start) are
   separate settings, in the launcher and in Settings.
+
+## 3D resolution, FPS counter and settings audit (2026-12-28)
+
+- "Internal resolution" is now "3D resolution", a 0-100 % slider: 1x (400x240) to 4.5x (1800x1080) in eighths.
+- The fraction reaches the renderer (`--scale 2.5`); before, it was rounded up to 3x.
+- FPS counts distinct game pictures (capped by the game's frame counter), not window presents. "worst" is the longest
+  gap between two pictures in the last 0.5 s.
+- The window no longer redraws an unchanged picture (10 Hz at least, for the overlay).
+- `sharp-bilinear` uses SDL_SCALEMODE_PIXELART (before, it did nothing at 1x and above); `lanczos` resamples to the
+  size on screen (CPU, heavy).
+- Presets turn off glow, far blur and dither; Performance and Quality also the game's anti-aliasing.
+- Game option rows show the defaults of mh4n's mh4u.ini template.
+- Not measured: FPS on real hardware with the game, and rendering at fractional scales on a real GPU.

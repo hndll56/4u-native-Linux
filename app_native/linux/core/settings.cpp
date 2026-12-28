@@ -65,8 +65,8 @@ Settings ParseSettings(const KeyValues& values, std::vector<std::string>* warnin
 
     choice("gpu", &s.gpu, {"native-display", "null-display"});
     number("scale", &s.scale, 1, 10);
-    double parsed_rscale = static_cast<double>(std::clamp(s.scale, 1, 4));
-    if (real("render_scale", &parsed_rscale, kRenderScaleMin, kRenderScaleMax)) {
+    double parsed_rscale = static_cast<double>(std::clamp(s.scale, 1, 5));
+    if (real("render_scale", &parsed_rscale, 0.2, kRenderScaleMax)) {
         s.render_scale = NormalizeRenderScale(parsed_rscale);
         s.scale = NativeSupersampleFactor(s.render_scale);
     } else {
@@ -178,9 +178,7 @@ KeyValues SettingsValues(const Settings& s) {
     v["gpu"] = s.gpu;
     v["scale"] = std::to_string(NativeSupersampleFactor(rs));
     {
-        char buf[32];
-        std::snprintf(buf, sizeof buf, "%.1f", rs);
-        v["render_scale"] = buf;
+        v["render_scale"] = NativeScaleText(rs);
     }
     v["auto_resolution"] = flag(s.auto_resolution);
     v["output_width"] = std::to_string(s.output_width);
@@ -271,25 +269,31 @@ void ApplyGraphicsPreset(Settings* s, const std::string& preset) {
             s->game[key] = FindGameOption(key)->values[0];
         }
     }
+    // Sharp picture: no glow, far blur or dither over it (what Heavenfall's own "sharp" defaults turn off).
+    const auto sharp = [s](const char* antialiasing) {
+        for (const char* key : {"bloom", "depth_of_field", "dither"}) s->game[key] = "off";
+        s->game["antialiasing"] = antialiasing;
+    };
     if (preset == "performance") {
         s->graphics_preset = "performance";
         s->resolution_mode = "scale";
-        s->render_scale = 0.7;
+        s->render_scale = 1.0;
         s->scale = 1;
         s->shadows = false;
         s->aa_mode = "none";
         s->aa_quality = 0;
-        s->scaling_filter = "nearest";
+        s->scaling_filter = "sharp-bilinear";
         s->mipmaps = false;
         s->post_processing = false;
         s->async_screens = true;
         s->target_textures = true;
         s->frame_pacing = "low-latency";
+        sharp("off");
     } else if (preset == "quality") {
         s->graphics_preset = "quality";
         s->resolution_mode = "scale";
-        s->render_scale = 2.0;
-        s->scale = 2;
+        s->render_scale = 3.0;
+        s->scale = 3;
         s->shadows = true;
         s->aa_mode = "none";
         s->aa_quality = 1;
@@ -298,11 +302,12 @@ void ApplyGraphicsPreset(Settings* s, const std::string& preset) {
         s->async_screens = true;
         s->target_textures = true;
         s->frame_pacing = "balanced";
+        sharp("off");  // the game's own anti-aliasing pass costs frames at 3x
     } else if (preset == "ultra") {
         s->graphics_preset = "ultra";
         s->resolution_mode = "scale";
-        s->render_scale = 4.0;
-        s->scale = 4;
+        s->render_scale = kRenderScaleMax;
+        s->scale = 5;
         s->shadows = true;
         s->aa_mode = "none";  // CPU FXAA softens text/HUD and severely slows the window thread at 3x-4x
         s->aa_quality = 1;
@@ -311,6 +316,7 @@ void ApplyGraphicsPreset(Settings* s, const std::string& preset) {
         s->async_screens = true;
         s->target_textures = true;
         s->frame_pacing = "balanced";
+        sharp("on");
     } else {
         // "balanced" / "recommended"
         s->graphics_preset = "balanced";
@@ -320,7 +326,8 @@ void ApplyGraphicsPreset(Settings* s, const std::string& preset) {
         s->shadows = true;
         s->aa_mode = "none";
         s->aa_quality = 1;
-        s->scaling_filter = "linear";
+        s->scaling_filter = "sharp-bilinear";
+        s->game["antialiasing"] = "on";
         s->mipmaps = true;
         s->post_processing = false;
         s->brightness = 0.0f;
