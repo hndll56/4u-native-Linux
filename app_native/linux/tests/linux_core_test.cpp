@@ -198,7 +198,9 @@ void TestSettingsAndLaunch(const fs::path& tmp) {
     linux_port::ApplyGraphicsPreset(&loaded, "performance");
     Check(!loaded.shadows && loaded.render_scale < 1.0, "performance preset lowers scale and disables shadows");
     linux_port::ApplyGraphicsPreset(&loaded, "ultra");
-    Check(loaded.shadows && loaded.aa_mode == "fxaa" && loaded.scaling_filter == "lanczos", "ultra preset enables FXAA/Lanczos");
+    Check(loaded.shadows && loaded.render_scale == 4.0 && loaded.aa_mode == "none" &&
+              loaded.scaling_filter == "sharp-bilinear",
+          "ultra preset uses sharp 4x without blurry CPU FXAA");
 
     // LaunchArgs forwards real renderer flags
     const fs::path game = tmp / "game";

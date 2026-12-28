@@ -26,8 +26,9 @@ struct AppPaths {
 };
 
 struct RuntimeStats {
-    double fps = 0.0;
-    double frame_time_ms = 0.0;
+    double fps = 0.0;            // actual frames drawn & presented on screen per second
+    double game_fps = 0.0;       // emulated game loop rate (DisplayFrame::game_frame)
+    double frame_time_ms = 0.0;  // 1000 / fps
     int internal_top_w = 400, internal_top_h = 240;
     int output_w = 0, output_h = 0;
     int session_seconds = 0;

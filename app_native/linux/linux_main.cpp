@@ -255,12 +255,13 @@ int main(int argc, char** argv) {
 
         linux_port::ScreenTarget top;
         linux_port::RuntimeStats stats;
-        mh4n::u64 rate_counter = 0;
-        bool rate_uses_game_frame = false;
+        Uint64 presented_frames = 0;
+        Uint64 rate_presented = 0;
+        mh4n::u32 rate_game_frame = 0;
+        bool game_frame_started = false;
         Uint64 rate_at_ns = SDL_GetTicksNS();
-        Uint64 picture_at_ns = rate_at_ns;
-        mh4n::u64 picture_counter = 0;
-        bool picture_started = false;
+        Uint64 last_present_ns = rate_at_ns;
+        bool present_started = false;
         double longest_ms = 0, shown_longest_ms = 0, memory_mb = 0;
         Uint64 frame_start_ns = rate_at_ns;
 
@@ -328,14 +329,16 @@ int main(int argc, char** argv) {
             menu = false;
             active_profile_id = profile.id;
             session_started_at = SDL_GetTicks();
-            rate_counter = 0;
-            rate_uses_game_frame = false;
+            presented_frames = 0;
+            rate_presented = 0;
+            rate_game_frame = 0;
+            game_frame_started = false;
             rate_at_ns = SDL_GetTicksNS();
-            picture_counter = 0;
-            picture_started = false;
+            present_started = false;
             longest_ms = 0;
             shown_longest_ms = 0;
             stats.fps = 0;
+            stats.game_fps = 0;
             stats.frame_time_ms = 0;
             return true;
         };
@@ -472,44 +475,28 @@ int main(int argc, char** argv) {
             }
 
             const Uint64 now_ns = SDL_GetTicksNS();
-            // Prefer the game's own frame counter (matches PC/Android pc_perf & android_main);
-            // fall back to new top-screen pixel buffers for synthetic programs where game_frame stays 0.
-            const bool use_game_frame = screens.game_frame > 0;
-            const mh4n::u64 cur_frame = use_game_frame ? static_cast<mh4n::u64>(screens.game_frame) : screens.new_frames;
-            if (playing && cur_frame > 0) {
-                if (!picture_started) {
-                    picture_started = true;
-                    picture_at_ns = now_ns;
-                    picture_counter = cur_frame;
-                    rate_at_ns = now_ns;
-                    rate_counter = cur_frame;
-                    rate_uses_game_frame = use_game_frame;
-                } else if (use_game_frame != rate_uses_game_frame) {
-                    rate_uses_game_frame = use_game_frame;
-                    rate_at_ns = now_ns;
-                    rate_counter = cur_frame;
-                    picture_at_ns = now_ns;
-                    picture_counter = cur_frame;
-                } else if (cur_frame != picture_counter) {
-                    const double dt_ms = static_cast<double>(now_ns - picture_at_ns) / 1e6;
-                    const mh4n::u64 delta = cur_frame > picture_counter ? (cur_frame - picture_counter) : 1;
-                    // Divide by delta in case multiple game frames finished between window-loop iterations.
-                    longest_ms = std::max(longest_ms, dt_ms / static_cast<double>(delta));
-                    picture_at_ns = now_ns;
-                    picture_counter = cur_frame;
-                }
-            }
             if (now_ns - rate_at_ns >= 500'000'000ULL) {
                 const double elapsed_s = static_cast<double>(now_ns - rate_at_ns) / 1e9;
                 if (playing) {
-                    if (picture_started && cur_frame >= rate_counter) {
-                        stats.fps = static_cast<double>(cur_frame - rate_counter) / elapsed_s;
+                    // Actual displayed FPS: how many frames this window actually rendered & presented
+                    // (drops honestly when CPU FXAA/Lanczos or the GPU slows the window thread).
+                    stats.fps = static_cast<double>(presented_frames - rate_presented) / elapsed_s;
+                    rate_presented = presented_frames;
+                    if (screens.game_frame > 0) {
+                        if (!game_frame_started) {
+                            game_frame_started = true;
+                            rate_game_frame = screens.game_frame;
+                            stats.game_fps = 0.0;
+                        } else if (screens.game_frame >= rate_game_frame) {
+                            stats.game_fps = static_cast<double>(screens.game_frame - rate_game_frame) / elapsed_s;
+                            rate_game_frame = screens.game_frame;
+                        }
                     } else {
-                        stats.fps = 0.0;
+                        stats.game_fps = stats.fps;
                     }
-                    rate_counter = cur_frame;
                 } else {
                     stats.fps = ImGui::GetIO().Framerate;
+                    stats.game_fps = 0.0;
                 }
                 stats.frame_time_ms = stats.fps > 0.01 ? (1000.0 / stats.fps) : 0.0;
                 rate_at_ns = now_ns;
@@ -584,7 +571,8 @@ int main(int argc, char** argv) {
                                    stats.fps, stats.frame_time_ms, stats.internal_top_w, stats.internal_top_h,
                                    linux_port::FormatScale(settings.render_scale).c_str());
                 if (settings.stats_full) {
-                    ImGui::Text("Longest frame %.1f ms  |  Memory %.0f MB", shown_longest_ms, memory_mb);
+                    ImGui::Text("Game %.1f  |  Longest %.1f ms  |  Mem %.0f MB",
+                                stats.game_fps, shown_longest_ms, memory_mb);
                 }
                 ImGui::End();
             }
@@ -608,6 +596,14 @@ int main(int argc, char** argv) {
                 Log(std::string("present: ") + SDL_GetError(), true);
                 running = false;
                 exit_code = 1;
+            } else if (playing && screens.count > 0) {
+                const Uint64 present_ns = SDL_GetTicksNS();
+                ++presented_frames;
+                if (present_started) {
+                    longest_ms = std::max(longest_ms, static_cast<double>(present_ns - last_present_ns) / 1e6);
+                }
+                present_started = true;
+                last_present_ns = present_ns;
             }
             if (last || requests.quit) running = false;
             if (requests.toggle_shadows) mh4n::gpu::native::SetShadows(requests.shadows_value);

@@ -291,7 +291,7 @@ void ApplyGraphicsPreset(Settings* s, const std::string& preset) {
         s->render_scale = 2.0;
         s->scale = 2;
         s->shadows = true;
-        s->aa_mode = "fxaa";
+        s->aa_mode = "none";
         s->aa_quality = 1;
         s->scaling_filter = "sharp-bilinear";
         s->mipmaps = true;
@@ -301,12 +301,12 @@ void ApplyGraphicsPreset(Settings* s, const std::string& preset) {
     } else if (preset == "ultra") {
         s->graphics_preset = "ultra";
         s->resolution_mode = "scale";
-        s->render_scale = 3.0;
-        s->scale = 3;
+        s->render_scale = 4.0;
+        s->scale = 4;
         s->shadows = true;
-        s->aa_mode = "fxaa";
-        s->aa_quality = 2;
-        s->scaling_filter = "lanczos";
+        s->aa_mode = "none";  // CPU FXAA softens text/HUD and severely slows the window thread at 3x-4x
+        s->aa_quality = 1;
+        s->scaling_filter = "sharp-bilinear";
         s->mipmaps = true;
         s->async_screens = true;
         s->target_textures = true;
