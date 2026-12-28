@@ -20,6 +20,7 @@
 #include "input.h"
 #include "core/graphics_config.h"
 #include "core/heavenfall.h"
+#include "core/heavenfall_install.h"
 #include "core/kv_file.h"
 #include "core/launch.h"
 #include "core/preparation.h"
@@ -363,6 +364,14 @@ void TestInstallation(const fs::path& tmp) {
           "missing dependencies are reported");
 }
 
+void TestProfileOfLibrary(const fs::path& root) {
+    const fs::path profile = root / "heavenfall";
+    Write(profile / "profile.ini", "");
+    Check(linux_port::ProfileOfLibrary(profile / "code" / "lib.so") == profile, "a profile's own library");
+    Check(linux_port::ProfileOfLibrary(profile / "heavenfall" / "builds" / "k" / "lib.so").empty(), "a built one is kept");
+    Check(linux_port::ProfileOfLibrary(root / "other" / "code" / "lib.so").empty(), "no profile.ini, no profile");
+}
+
 void TestXdgPaths() {
     setenv("XDG_CONFIG_HOME", "/tmp/mh4u-xdg-cfg", 1);
     setenv("XDG_DATA_HOME", "/tmp/mh4u-xdg-data", 1);
@@ -602,6 +611,7 @@ int main() {
     TestInstallation(tmp);
     TestRebuildKeepsLibrary(tmp / "rebuild");
     TestXdgPaths();
+    TestProfileOfLibrary(tmp / "lib");
     TestColourAndVignette();
     TestGameOptionsPadAndSaves(tmp / "parity");
 

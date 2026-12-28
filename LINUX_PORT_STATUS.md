@@ -96,6 +96,14 @@ Real MH4U + Heavenfall Beta booted cleanly (`242` screen updates in `4058.3 ms`,
 Open issues found: **post-shutdown exit hang (BUG-01)**, SDL3 selecting `x11` over native `wayland` (BUG-02), and `unimplemented svc 0x94 at 0x011611D8` (BUG-03). Interactive village/combat/save-persistence gameplay remains **BLOCKED** pending human play-testing.
 Full reports: `LINUX_PORT_AUDIT.md`, `LINUX_TEST_RESULTS.md`, `LINUX_GAMEPLAY_TEST_REPORT.md`, `LINUX_FEATURE_PARITY.md`, `LINUX_VULKAN_AUDIT.md`, `LINUX_PERFORMANCE_REPORT.md`, `LINUX_COMPATIBILITY.md`, `LINUX_REMAINING_WORK.md`.
 
+## Fixes Merged to `main` (2026-12-28, `linux-port-fixes.patch`)
+- **BUG-01 (exit hang):** `DecodePool` destructor now stops and joins worker threads (`mh4n/native/src/gpu/texture/decode.cpp`, `tests/gpu_decode_exit_test.cpp`).
+- **BUG-03 (SVC 0x93/0x94):** Luma3DS instruction-cache invalidations accepted as no-ops (`mh4n/native/src/kernel/svc.cpp`, `tests/svc_test.cpp`).
+- **CLI library selection:** `ProfileOfLibrary()` ensures direct CLI launches choose the verified Heavenfall build (`core/heavenfall_install.{h,cpp}`, `linux_main.cpp`).
+- **Room kick/ban/close race:** switched to `enet_peer_disconnect_later` (`mh4n/native/src/net/room_server.cpp`).
+- **Outdated tests updated:** `gpu_gx_test.cpp`, `gpu_queue_test.cpp`, `input_live_test.cpp`.
+- Details: `LINUX_IMPLEMENTATION_LOG.md`.
+
 ## Parity work (2026-12-28)
 See docs/LINUX_FEATURE_PARITY_MASTERPLAN.md and docs/LINUX_PERFORMANCE_REPORT.md.
 - Added: game options (mh4u.ini), colour and vignette, low-end presets, GPU choice, controller remap and test,

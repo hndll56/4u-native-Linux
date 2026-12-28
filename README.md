@@ -173,7 +173,8 @@ python3 -m pytest mh4n/tools/tests
 ## Documentation
 
 - [LINUX_FULL_REPORT.md](LINUX_FULL_REPORT.md) — **all audit, test, parity, Vulkan & performance reports combined in one document**
-- [LINUX_PORT_AUDIT.md](LINUX_PORT_AUDIT.md) — comprehensive technical audit (`parity` branch)
+- [LINUX_IMPLEMENTATION_LOG.md](LINUX_IMPLEMENTATION_LOG.md) — root-cause fix log (exit hang, SVC 0x93/0x94, CLI library selection, room kick race)
+- [LINUX_PORT_AUDIT.md](LINUX_PORT_AUDIT.md) — comprehensive technical audit
 - [LINUX_TEST_RESULTS.md](LINUX_TEST_RESULTS.md) — build & automated test results
 - [LINUX_GAMEPLAY_TEST_REPORT.md](LINUX_GAMEPLAY_TEST_REPORT.md) — real MH4U boot & blocked gameplay checks
 - [LINUX_FEATURE_PARITY.md](LINUX_FEATURE_PARITY.md) — Windows vs Linux feature parity matrix

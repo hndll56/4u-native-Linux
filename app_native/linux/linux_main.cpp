@@ -286,15 +286,12 @@ int main(int argc, char** argv) {
             if (touching) session.SetTouch(std::nullopt);
             touching = false;
         };
-        auto launch = [&](const linux_port::Profile& profile) {
-            linux_port::Settings effective = settings;
-            if (!args.gpu.empty()) effective.gpu = args.gpu;
-            std::string error;
-            linux_port::Profile run = profile;
-            const auto user = profile.user_dir.empty() ? paths.user : profile.user_dir;
-            const auto hf = linux_port::PrepareHeavenfallLaunch(heavenfall, paths.profiles / profile.id, user);
+        // Swaps `code_lib` for the verified Heavenfall build when the mod is to be loaded.
+        auto select_library = [&](std::filesystem::path& code_lib, const std::filesystem::path& profile_dir,
+                                  const std::filesystem::path& user) {
+            const auto hf = linux_port::PrepareHeavenfallLaunch(heavenfall, profile_dir, user);
             heavenfall_active = hf.active;
-            if (hf.active) run.code_lib = hf.code_lib;
+            if (hf.active) code_lib = hf.code_lib;
             // A mod folder the player copied in themselves is the runtime's to load, as before.
             std::error_code mod_ec;
             if (!hf.active && heavenfall.enabled && !linux_port::HeavenfallIsManaged(user) &&
@@ -303,9 +300,17 @@ int main(int argc, char** argv) {
                 linux_port::ApplyHeavenfallRuntimeEnv(heavenfall, heavenfall_active);
                 Log("heavenfall: hand-installed folder, not verified by the launcher");
             } else {
-                Log(hf.active ? "heavenfall: loading verified mod with code library " + run.code_lib.string()
+                Log(hf.active ? "heavenfall: loading verified mod with code library " + code_lib.string()
                               : "heavenfall: not loaded: " + hf.reason);
             }
+        };
+        auto launch = [&](const linux_port::Profile& profile) {
+            linux_port::Settings effective = settings;
+            if (!args.gpu.empty()) effective.gpu = args.gpu;
+            std::string error;
+            linux_port::Profile run = profile;
+            const auto user = profile.user_dir.empty() ? paths.user : profile.user_dir;
+            select_library(run.code_lib, paths.profiles / profile.id, user);
             const auto runtime_args = linux_port::LaunchArgs(run, effective, paths.user, has_audio, &error);
             {
                 std::lock_guard lock(g_log_mutex);
@@ -361,6 +366,10 @@ int main(int argc, char** argv) {
             if (!args.gpu.empty()) effective.gpu = args.gpu;
             const std::string user = (p.user_dir.empty() ? paths.user : p.user_dir).string();
             std::filesystem::create_directories(user, ec);
+            // A prepared profile's own library on the command line gets the same choice as the launcher makes.
+            if (const auto profile_dir = linux_port::ProfileOfLibrary(p.code_lib); !profile_dir.empty()) {
+                select_library(p.code_lib, profile_dir, user);
+            }
             const int native_scale = linux_port::NativeSupersampleFactor(effective.render_scale);
             std::vector<std::string> a = {
                 p.game_dir.string(), "--code", p.code_lib.string(), "--user", user, "--gpu",

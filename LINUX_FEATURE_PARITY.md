@@ -49,3 +49,7 @@
 | DLC management UI | **NOT IMPLEMENTED** | Runtime logs `DLC titles: none` |
 | Multiplayer / rooms UI | **NOT IMPLEMENTED** | Runtime has `net/` but no Linux launcher UI |
 | Diagnostics & logging | **FULLY IMPLEMENTED AND TESTED** | `linux_ui.cpp`, `~/.local/state/mh4u-linux-unofficial/mh4u-linux.log` |
+
+## Additional Source Checks (2026-12-28)
+- Controller hot-plug events are handled in `app_native/linux/linux_events.h` (not yet tested with a physical controller).
+- Vibration and gyroscope: no implementation in the Linux port.

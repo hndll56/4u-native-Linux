@@ -84,6 +84,9 @@ enum SvcNumber : u32 {
     kOutputDebugString = 0x3D,
     kFlushProcessDataCache = 0x54,
     kControlProcessMemory = 0x70,
+    // Luma3DS's custom calls (sysmodules/rosalina/source/csvc.s), which code mods such as Heavenfall use.
+    kInvalidateInstructionCacheRange = 0x93,
+    kInvalidateEntireInstructionCache = 0x94,
     kControlProcess = 0xB3,
 };
 
@@ -319,6 +322,10 @@ void SvcTable::Impl::Dispatch(SvcFrame& f) {
     case kFlushProcessDataCache: FlushProcessDataCache(f); break;
     case kControlProcessMemory: ControlProcessMemory(f); break;
     case kControlProcess: ControlProcess(f); break;
+    // There is no instruction cache to invalidate: the code is recompiled ahead of time. So code that the guest
+    // writes at run time does not run; a mod's patches have to be in the code library. Registers stay as they are.
+    case kInvalidateInstructionCacheRange:
+    case kInvalidateEntireInstructionCache: break;
     default: LogUnknown(f); break;
     }
 }

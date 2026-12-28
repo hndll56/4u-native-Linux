@@ -25,3 +25,6 @@
 | Physical gamepads (Xbox, DualSense, Switch Pro, 8BitDo) | **Untested** (none connected) |
 | Steam Deck / SteamOS / Fedora / Ubuntu desktop GPUs | **Untested** |
 | External Vulkan layers (`VK_LAYER_LSFGVK_frame_generation_x86`, gamescope) | **Untested** (present on host) |
+
+## Why XWayland Is Used
+SDL3 prefers Wayland only if the compositor offers the `fifo-v1` protocol; otherwise it falls back to XWayland for GPU performance (`SDL_waylandvideo.c`, SDL 3.4.22). To try native Wayland explicitly: `SDL_VIDEO_DRIVER=wayland ./build-app/mh4u-linux`. Check the log's `video driver:` line to confirm which backend was used.

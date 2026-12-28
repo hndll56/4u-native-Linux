@@ -503,6 +503,13 @@ void RecoverHeavenfall(const fs::path& profile, const fs::path& user) {
     }
 }
 
+fs::path ProfileOfLibrary(const fs::path& code_lib) {
+    const fs::path code = code_lib.lexically_normal().parent_path();
+    std::error_code ec;
+    if (code.filename() != "code" || !fs::is_regular_file(code.parent_path() / "profile.ini", ec)) return {};
+    return code.parent_path();
+}
+
 HfLaunch CheckHeavenfall(const fs::path& profile, const fs::path& user) {
     HfLaunch out;
     const KeyValues kv = Current(profile);

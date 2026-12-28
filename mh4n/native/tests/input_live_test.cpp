@@ -165,7 +165,10 @@ TEST_CASE("input_live: --input-latch none shows a change at once") {
     source.SetTouch(TouchPoint{1, 2});
     CHECK(source.Sample(kStart + 4).touch_down);
     source.SetTouch(std::nullopt);
-    CHECK_FALSE(source.Sample(kStart + 5).touch_down);
+    // A tap shorter than the game's frames stays down until the game has had two of them (MH4N_TOUCH_HOLD).
+    CHECK(source.Sample(kStart + 5).touch_down);
+    source.OnFrame(7, kStart + 6);
+    CHECK_FALSE(source.Sample(kStart + 7).touch_down);
 }
 
 TEST_CASE("input_live: Set and SetTouch own different fields") {
@@ -341,7 +344,7 @@ TEST_CASE("input_live: a recording is lines in the grammar of the script") {
     CHECK(lines[0] == "f10:A:f2");
     CHECK(lines[1] == "f10:START:f5");  // still held when the run ends: through the last frame seen, 14
     CHECK(lines[2] == "f10:CIRCLE:0.5:-1:f4");
-    CHECK(lines[3] == "f10:TOUCH:160:120:f4");
+    CHECK(lines[3] == "f10:TOUCH:160:120:f5");  // (no Sample after the release: still held, as START)
 }
 
 TEST_CASE("input_live: a frame counter that goes backwards writes a hold of one frame, not billions") {

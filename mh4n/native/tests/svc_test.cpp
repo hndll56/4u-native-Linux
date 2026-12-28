@@ -275,6 +275,24 @@ TEST_CASE("an unknown SVC leaves the registers alone and is logged once per numb
     CHECK(logged[2] == "unimplemented svc 0x1234 at 0x00100222");
 }
 
+TEST_CASE("Luma3DS's instruction cache invalidations are accepted: registers unchanged, nothing logged") {
+    World w;
+    std::vector<std::string> logged;
+    SetLogFilter(LogFilter(LogLevel::Error));
+    SetLogSink([&](const LogRecord& r) { logged.push_back(std::string(r.message)); });
+    Out range, entire;
+    CHECK(w.Run([&] {
+        range = w.Svc(0x93, {0x00100000, 0x20}, 0x00100ABC);
+        entire = w.Svc(0x94, {5, 6}, 0x011611D8);
+    }) == RunStatus::Idle);
+    CHECK(range[0] == 0x00100000);
+    CHECK(range[1] == 0x20);
+    CHECK(entire[0] == 5);
+    CHECK(entire[1] == 6);
+    CHECK(logged.empty());
+    SetLogSink({});
+}
+
 TEST_CASE("the hooks see the call before it runs and its registers when it completes") {
     World w;
     std::vector<std::string> events;

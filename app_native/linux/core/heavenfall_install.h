@@ -78,6 +78,9 @@ bool HeavenfallIsManaged(const std::filesystem::path& user_dir);
 // What of the other code mods goes into the library, in load order. Empty when there is none.
 std::string CodeModsFingerprint(const std::filesystem::path& mods_dir);
 
+// <profile> when `code_lib` is <profile>/code/<file> of a prepared profile; empty otherwise.
+std::filesystem::path ProfileOfLibrary(const std::filesystem::path& code_lib);
+
 // Repairs an activation that was interrupted. No network.
 void RecoverHeavenfall(const std::filesystem::path& profile_dir, const std::filesystem::path& user_dir);
 

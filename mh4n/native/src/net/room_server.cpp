@@ -292,7 +292,7 @@ void Server::Impl::HandleModKick(const ENetEvent& event) {
         SendType(target->peer, kIdHostKicked);
         username = target->user_data.username;
         ip = AddressText(target->peer->address);
-        enet_peer_disconnect(target->peer, 0);
+        enet_peer_disconnect_later(target->peer, 0);  // (the notice above first: a disconnect drops it)
         members.erase(target);
     }
     SendStatusMessage(kStatusMemberKicked, nickname, username, ip);
@@ -321,7 +321,7 @@ void Server::Impl::HandleModBan(const ENetEvent& event) {
         nickname = target->nickname;
         username = target->user_data.username;
         ip = AddressText(target->peer->address);
-        enet_peer_disconnect(target->peer, 0);
+        enet_peer_disconnect_later(target->peer, 0);  // (the notice above first: a disconnect drops it)
         members.erase(target);
     }
     {
@@ -415,7 +415,7 @@ void Server::Impl::SendCloseMessage() {
     }
     enet_host_flush(server);
     for (const RoomMember& m : members) {
-        enet_peer_disconnect(m.peer, 0);
+        enet_peer_disconnect_later(m.peer, 0);  // (the close notice first)
     }
 }
 

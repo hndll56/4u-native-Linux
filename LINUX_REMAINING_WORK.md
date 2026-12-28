@@ -4,14 +4,14 @@
 **Branch:** `parity` (`ee20767`)
 
 ## P0 — Critical / Stability
-1. **Fix post-shutdown exit hang (BUG-01):** Investigate why `mh4u-linux` stayed alive after printing `shut down cleanly` on a real MH4U + Heavenfall run (check static destructors, `dlclose` order of `mh4u_code_native.so`, SDL3/Vulkan teardown, and `pthread` join).
+1. **Verify BUG-01 fix on real hardware:** Confirm quitting from both the game and launcher leaves no lingering process (fixed in `DecodePool` destructor).
 2. **Interactive real gameplay verification (G-11 to G-16):** Play through village, quest combat, equipment/item box, save/reload persistence, physical controller, and a 30+ minute stability session.
 
 ## P1 — Correctness & Linux Experience
-3. **Investigate `unimplemented svc 0x94 at 0x011611D8` (BUG-03):** Confirm whether this SVC is called by Heavenfall or base MH4U and implement/stub safely if needed.
-4. **Native Wayland video driver default (BUG-02):** Test and enable `SDL_VIDEODRIVER=wayland` (with fallback to `x11`) so `niri`/Sway/Hyprland/GNOME/KDE run without XWayland overhead.
-5. **Direct CLI profile library hint:** When `--code` mismatches inside `profiles/<id>/code/` while a verified Heavenfall build exists under `heavenfall/builds/`, log the exact matching path.
-6. **Install `pytest` in CI / dev docs** and run `mh4n/tools/tests` + re-evaluate the 8 failing `mh4n/native` tests (`gpu_sampling`, `rooms`, `gpu_tev` in particular).
+3. **Verify BUG-03 fix on real hardware:** Confirm Heavenfall logs no `unimplemented svc 0x94` error line.
+4. **Native Wayland video driver:** Test `SDL_VIDEO_DRIVER=wayland` (SDL3 falls back to XWayland without `fifo-v1`).
+5. **One-shot detached threads audit:** Check exit safety for one-shot detached threads (monster/weapon names, texture memory reserve).
+6. **Install `pytest` in CI / dev docs** and run `mh4n/tools/tests` + run the 20 Vulkan runtime test binaries on a real Vulkan driver.
 
 ## P2 — Performance & GPU-Native Rendering
 7. **Zero-copy Vulkan swapchain presentation:** Bind `SDL_Vulkan_CreateSurface` to `mh4n::swapchain::VkSwapchain` to remove CPU readback + `SDL_UpdateTexture`.

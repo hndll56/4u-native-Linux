@@ -73,25 +73,37 @@ private:
         const unsigned cores = std::thread::hardware_concurrency();
         threads_ = v != nullptr ? static_cast<unsigned>(std::max(0, std::atoi(v))) : std::min(3u, cores > 2 ? cores - 2 : 0u);
         for (unsigned i = 0; i < threads_; ++i) {
-            std::thread([this] {
+            workers_.emplace_back([this] {
                 SetHostThreadName("mh4n-decode");
                 for (;;) {
                     std::function<void()> job;
                     {
                         std::unique_lock lock(mutex_);
-                        work_.wait(lock, [this] { return !queue_.empty(); });
+                        work_.wait(lock, [this] { return stop_ || !queue_.empty(); });
+                        if (queue_.empty()) return;  // (stop_; For() waits for its jobs, so none are left behind)
                         job = std::move(queue_.front());
                         queue_.pop_front();
                     }
                     job();
                 }
-            }).detach();  // (they live as long as the process: nothing to join at exit)
+            });
         }
+    }
+    // Joined at exit: destroying a condition variable that threads still wait on never returns (glibc).
+    ~DecodePool() {
+        {
+            std::lock_guard lock(mutex_);
+            stop_ = true;
+        }
+        work_.notify_all();
+        for (std::thread& t : workers_) t.join();
     }
     std::mutex mutex_;
     std::condition_variable work_;
     std::deque<std::function<void()>> queue_;
     unsigned threads_ = 0;
+    bool stop_ = false;
+    std::vector<std::thread> workers_;
 };
 
 // A texture of at least this many texels is decoded by DecodePool's threads too: ETC1's, and the others' (cheaper a
