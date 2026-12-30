@@ -76,3 +76,6 @@ target_link_libraries(mh4u-platform-test PRIVATE ${session})
 
 add_executable(mh4u-python-env-test ${CMAKE_CURRENT_LIST_DIR}/tests/python_env_test.cpp)
 target_link_libraries(mh4u-python-env-test PRIVATE ${session})
+
+add_executable(mh4u-upload-bench ${CMAKE_CURRENT_LIST_DIR}/tests/upload_bench.cpp)
+target_link_libraries(mh4u-upload-bench PRIVATE ${session})

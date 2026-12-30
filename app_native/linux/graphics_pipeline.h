@@ -77,6 +77,12 @@ public:
     void Reset();
 
 private:
+    // On SDL's GPU renderer: one staging buffer kept for the screen (SDL_UpdateTexture makes and frees one per call).
+    bool Upload(SDL_Renderer* renderer, const uint8_t* pixels, int w, int h);
+
+    SDL_GPUDevice* device_ = nullptr;
+    SDL_GPUTransferBuffer* staging_ = nullptr;
+    size_t staging_bytes_ = 0;
     SDL_Texture* texture_ = nullptr;
     int tex_w_ = 0;
     int tex_h_ = 0;

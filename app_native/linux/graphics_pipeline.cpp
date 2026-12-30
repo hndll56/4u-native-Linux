@@ -333,9 +333,52 @@ void ScreenTarget::Reset() {
         SDL_DestroyTexture(texture_);
         texture_ = nullptr;
     }
+    if (staging_ != nullptr) SDL_ReleaseGPUTransferBuffer(device_, staging_);
+    staging_ = nullptr;
+    staging_bytes_ = 0;
+    device_ = nullptr;
     tex_w_ = tex_h_ = 0;
     last_keep_.reset();
     last_signature_.clear();
+}
+
+bool ScreenTarget::Upload(SDL_Renderer* renderer, const uint8_t* pixels, int w, int h) {
+    auto* device = static_cast<SDL_GPUDevice*>(SDL_GetPointerProperty(SDL_GetRendererProperties(renderer),
+                                                                      SDL_PROP_RENDERER_GPU_DEVICE_POINTER, nullptr));
+    auto* texture = static_cast<SDL_GPUTexture*>(SDL_GetPointerProperty(SDL_GetTextureProperties(texture_),
+                                                                        SDL_PROP_TEXTURE_GPU_TEXTURE_POINTER, nullptr));
+    if (device == nullptr || texture == nullptr) return SDL_UpdateTexture(texture_, nullptr, pixels, w * 4);
+
+    const size_t bytes = static_cast<size_t>(w) * h * 4;
+    if (staging_ == nullptr || staging_bytes_ != bytes || device_ != device) {
+        if (staging_ != nullptr) SDL_ReleaseGPUTransferBuffer(device_, staging_);
+        SDL_GPUTransferBufferCreateInfo info{};
+        info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
+        info.size = static_cast<Uint32>(bytes);
+        device_ = device;
+        staging_ = SDL_CreateGPUTransferBuffer(device, &info);
+        staging_bytes_ = bytes;
+        if (staging_ == nullptr) return false;
+    }
+    // cycle: a buffer (and texture) the GPU still reads is left alone and another one taken, with no wait.
+    void* at = SDL_MapGPUTransferBuffer(device, staging_, true);
+    if (at == nullptr) return false;
+    std::memcpy(at, pixels, bytes);
+    SDL_UnmapGPUTransferBuffer(device, staging_);
+    // Submitted before the renderer's own command buffer (at present), so this frame's draws see the new picture.
+    SDL_GPUCommandBuffer* commands = SDL_AcquireGPUCommandBuffer(device);
+    if (commands == nullptr) return false;
+    SDL_GPUCopyPass* copy = SDL_BeginGPUCopyPass(commands);
+    SDL_GPUTextureTransferInfo from{};
+    from.transfer_buffer = staging_;
+    SDL_GPUTextureRegion to{};
+    to.texture = texture;
+    to.w = static_cast<Uint32>(w);
+    to.h = static_cast<Uint32>(h);
+    to.d = 1;
+    SDL_UploadToGPUTexture(copy, &from, &to, true);
+    SDL_EndGPUCopyPass(copy);
+    return SDL_SubmitGPUCommandBuffer(commands);
 }
 
 bool ScreenTarget::Update(SDL_Renderer* renderer,
@@ -439,7 +482,7 @@ bool ScreenTarget::Update(SDL_Renderer* renderer,
 
     SDL_SetTextureScaleMode(texture_, mode);
 
-    if (!SDL_UpdateTexture(texture_, nullptr, upload_ptr, upload_w * 4)) {
+    if (!Upload(renderer, upload_ptr, upload_w, upload_h)) {
         return false;
     }
 

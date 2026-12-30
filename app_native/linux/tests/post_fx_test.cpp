@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -115,6 +117,57 @@ int main() {
     s.brightness = -0.5f;
     i = Read(r, fx.Run(src, W, H, s), nullptr);
     Check(i.outer > 120 && i.outer < 135 && i.green == i.red, "colour: brightness");
+
+    // Between games the launcher frees the targets: the passes must still work afterwards.
+    s = linux_port::Settings{};
+    s.scaling_filter = "linear";
+    s.aa_mode = "smaa";
+    fx.ReleaseTargets();
+    Check(fx.Ready(), "targets released: still ready");
+    i = Read(r, fx.Run(src, W, H, s), nullptr);
+    Check(i.grey > 20 && i.inner == 0 && i.outer == 255, "targets released: SMAA still works");
+
+    {  // the screen's upload: every new picture arrives exactly (several in a row, then a size change)
+        linux_port::ScreenTarget target;
+        linux_port::Settings plain;
+        plain.scaling_filter = "nearest";
+        bool exact = true;
+        for (int frame = 0; frame < 8; ++frame) {
+            const int w = frame < 5 ? 64 : 128, h = 48;
+            auto picture = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(w) * h * 4);
+            for (size_t p = 0; p < picture->size(); ++p) (*picture)[p] = p % 4 == 3 ? 255 : (p * 7 + frame * 31) & 0xff;
+            if (!target.Update(r, picture, w, h, plain, 4096)) {
+                exact = false;
+                break;
+            }
+            SDL_Texture* copy = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, w, h);
+            SDL_SetTextureBlendMode(target.Texture(), SDL_BLENDMODE_NONE);
+            SDL_SetRenderTarget(r, copy);
+            SDL_RenderTexture(r, target.Texture(), nullptr, nullptr);
+            SDL_Surface* raw = SDL_RenderReadPixels(r, nullptr);
+            SDL_SetRenderTarget(r, nullptr);
+            SDL_Surface* got = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32);
+            for (int y = 0; y < h; ++y)
+                exact = exact && std::memcmp(static_cast<const Uint8*>(got->pixels) + y * got->pitch,
+                                             picture->data() + static_cast<size_t>(y) * w * 4, static_cast<size_t>(w) * 4) == 0;
+            SDL_DestroySurface(got);
+            SDL_DestroySurface(raw);
+            SDL_DestroyTexture(copy);
+        }
+        Check(exact, "screen upload: pixels exact across frames and a size change");
+    }
+
+    {  // no GPU renderer: the upload falls back to SDL_UpdateTexture
+        SDL_Surface* surface = SDL_CreateSurface(64, 64, SDL_PIXELFORMAT_RGBA32);
+        SDL_Renderer* soft = SDL_CreateSoftwareRenderer(surface);
+        {
+            linux_port::ScreenTarget target;
+            auto picture = std::make_shared<std::vector<uint8_t>>(64 * 64 * 4, 255);
+            Check(soft && target.Update(soft, picture, 64, 64, linux_port::Settings{}, 4096), "upload without a GPU renderer");
+        }
+        SDL_DestroyRenderer(soft);
+        SDL_DestroySurface(surface);
+    }
 
     fx.Reset();
     SDL_DestroyTexture(src);

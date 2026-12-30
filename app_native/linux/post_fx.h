@@ -19,6 +19,8 @@ public:
     // `in_w` x `in_h` (0: the source's own): the internal size the passes work at, resized to on the GPU first.
     SDL_Texture* Run(SDL_Texture* src, int dst_w, int dst_h, const Settings& settings, int in_w = 0, int in_h = 0);
     void Reset();
+    // Frees the intermediate pictures only (between games); the shaders stay and Ready() stays true.
+    void ReleaseTargets();
 
 private:
     enum Pass { kFxaa, kEdges, kWeights, kBlend, kDownsample, kEasu, kRcas, kLanczos, kCas, kColour, kPasses };

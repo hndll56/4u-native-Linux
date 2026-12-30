@@ -99,11 +99,16 @@ bool PostFx::Init(SDL_Renderer* renderer) {
     return ready_ = true;
 }
 
-void PostFx::Reset() {
+void PostFx::ReleaseTargets() {
     for (Target& t : targets_) {
         if (t.texture) SDL_DestroyTexture(t.texture);
         t = {};
     }
+    weights_of_ = nullptr;  // (a new texture may get the old one's address)
+}
+
+void PostFx::Reset() {
+    ReleaseTargets();
     for (int i = 0; i < kPasses; ++i) {
         if (states_[i]) SDL_DestroyGPURenderState(states_[i]);
         if (shaders_[i]) SDL_ReleaseGPUShader(device_, shaders_[i]);

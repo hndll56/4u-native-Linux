@@ -408,7 +408,7 @@ int main(int argc, char** argv) {
             display_sync.Reset();
             system_text.clear();
             top.Reset();
-        fx.Reset();
+            fx.ReleaseTargets();  // (not Reset: Init runs once, and the next game needs the passes)
             SDL_SetWindowRelativeMouseMode(window, false);
             ui.Refresh();
         };
