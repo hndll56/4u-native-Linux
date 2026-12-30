@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.mh4u.linux.unofficial</id>
+  <name>MH4U Linux (unofficial)</name>
+  <summary>Play your own copy of Monster Hunter 4 Ultimate natively on Linux</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <description>
+    <p>An unofficial, modified native Linux port with its own launcher. It contains no game code, game files or keys:
+    you need your own copy of the game.</p>
+  </description>
+  <launchable type="desktop-id">org.mh4u.linux.unofficial.desktop</launchable>
+  <requires>
+    <display_length compare="ge">920</display_length>
+  </requires>
+  <content_rating type="oars-1.1"/>
+</component>

@@ -33,6 +33,9 @@ constexpr std::size_t kMaxBody = 8 << 20;
 
 // ---- a small JSON reader ----------------------------------------------------------------------------------------
 
+// (an object's member is its own struct: std::pair needs complete types, which Clang with libstdc++ enforces)
+struct Member;
+
 struct Json {
     enum class Type { Null, Bool, Number, String, Array, Object } type = Type::Null;
     bool boolean = false;
@@ -41,17 +44,24 @@ struct Json {
     u64 unsigned_value = 0;
     std::string text;
     std::vector<Json> items;
-    std::vector<std::pair<std::string, Json>> members;
+    std::vector<Member> members;
 
-    const Json* Find(const char* key) const {
-        for (const auto& [name, value] : members) {
-            if (name == key) {
-                return &value;
-            }
-        }
-        return nullptr;
-    }
+    const Json* Find(const char* key) const;
 };
+
+struct Member {
+    std::string name;
+    Json value;
+};
+
+const Json* Json::Find(const char* key) const {
+    for (const auto& [name, value] : members) {
+        if (name == key) {
+            return &value;
+        }
+    }
+    return nullptr;
+}
 
 class JsonParser {
 public:
@@ -251,7 +261,7 @@ private:
                 if (!Value(&value, depth + 1)) {
                     return false;
                 }
-                out->members.emplace_back(std::move(key), std::move(value));
+                out->members.push_back({std::move(key), std::move(value)});
                 Space();
                 if (pos_ < s_.size() && s_[pos_] == ',') {
                     ++pos_;

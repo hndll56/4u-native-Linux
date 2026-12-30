@@ -19,6 +19,9 @@
 
 #include "vignette.h"
 #include "core/game_options.h"
+#include "crash_handler.h"
+#include "display_sync.h"
+#include "sys_monitor.h"
 #include "post_fx.h"
 #include "core/saves.h"
 #include "config.h"
@@ -36,6 +39,7 @@
 #include "linux_session.h"
 #include "linux_ui.h"
 #include "mh4n/log.h"
+#include "mh4n/pacing_trace.h"
 #include "mh4u_theme.h"
 
 namespace {
@@ -171,6 +175,7 @@ int main(int argc, char** argv) {
         std::error_code ec;
         std::filesystem::create_directories(state, ec);
         g_log = std::fopen(paths.log_file.c_str(), "w");
+        linux_port::InstallCrashHandler((state / "crash.txt").string());
     }
 
     mh4n::SetLogSink(RuntimeLog);
@@ -268,6 +273,16 @@ int main(int argc, char** argv) {
         bool game_frame_started = false;
         Uint64 rate_at_ns = SDL_GetTicksNS();
         Uint64 last_present_ns = rate_at_ns;
+        linux_port::DisplaySync display_sync;
+        linux_port::SystemMonitor monitor;
+        std::string system_text;
+        Uint64 perf_logged_ns = rate_at_ns;
+        const bool perf_log = std::getenv("MH4U_PERF_LOG") != nullptr;
+        // MH4U_BENCH=FILE: the time between the game's pictures, one a line (scripts/bench_summary.py)
+        const char* bench_path = std::getenv("MH4U_BENCH");
+        std::ofstream bench;
+        if (bench_path != nullptr) bench.open(bench_path);
+        if (bench.is_open()) bench << "frame_ms\n";
         double longest_ms = 0, shown_longest_ms = 0, memory_mb = 0;
 
         const char* env_refresh = std::getenv("MH4U_REFRESH_RATE");
@@ -390,6 +405,8 @@ int main(int argc, char** argv) {
                 exit_code = direct ? 1 : exit_code;
             }
             playing = menu = false;
+            display_sync.Reset();
+            system_text.clear();
             top.Reset();
         fx.Reset();
             SDL_SetWindowRelativeMouseMode(window, false);
@@ -525,6 +542,13 @@ int main(int argc, char** argv) {
                     stats.game_fps = 0.0;
                 }
                 stats.frame_time_ms = stats.fps > 0.01 ? (1000.0 / stats.fps) : 0.0;
+                if (playing && (perf_log || (settings.show_fps_overlay && settings.stats_full))) {
+                    system_text = linux_port::Describe(monitor.Sample(elapsed_s));
+                    if (perf_log && now_ns - perf_logged_ns >= 10'000'000'000ULL) {
+                        perf_logged_ns = now_ns;
+                        Log("[perf] " + std::to_string(stats.fps) + " fps  " + system_text);
+                    }
+                }
                 rate_at_ns = now_ns;
                 shown_longest_ms = longest_ms;
                 longest_ms = 0;
@@ -536,7 +560,11 @@ int main(int argc, char** argv) {
 
             if (playing && screens.new_frames != seen_new_frames) {
                 seen_new_frames = screens.new_frames;
-                if (last_new_ns != 0) longest_ms = std::max(longest_ms, static_cast<double>(now_ns - last_new_ns) / 1e6);
+                if (last_new_ns != 0) {
+                    const double frame_ms = static_cast<double>(now_ns - last_new_ns) / 1e6;
+                    longest_ms = std::max(longest_ms, frame_ms);
+                    if (bench.is_open() && !menu) bench << frame_ms << '\n';
+                }
                 last_new_ns = now_ns;
             }
             // Nothing new to show: leave the iGPU and CPU to the game instead of drawing the same picture again
@@ -562,7 +590,7 @@ int main(int argc, char** argv) {
                     if (upload.scaling_filter == "lanczos" || upload.scaling_filter == "fsr1") upload.scaling_filter = "linear";
                 }
                 if (!top.Update(renderer, screens.top.pixels, screens.top.width, screens.top.height, upload,
-                                caps.max_texture_size, static_cast<int>(layout.top.w), static_cast<int>(layout.top.h))) {
+                                caps.max_texture_size, static_cast<int>(layout.top.w), static_cast<int>(layout.top.h), fx.Ready())) {
                     Log(std::string("texture: ") + SDL_GetError(), true);
                     running = false;
                     exit_code = 1;
@@ -571,7 +599,8 @@ int main(int argc, char** argv) {
                 stats.internal_top_h = top.InternalHeight();
 
                 SDL_Texture* picture = fx.Run(top.Texture(), static_cast<int>(layout.top.w + 0.5f),
-                                              static_cast<int>(layout.top.h + 0.5f), settings);
+                                              static_cast<int>(layout.top.h + 0.5f), settings,
+                                              top.InternalWidth(), top.InternalHeight());
 
                 const SDL_Rect clip_rect{static_cast<int>(layout.viewport.x), static_cast<int>(layout.viewport.y),
                                          static_cast<int>(layout.viewport.w + 0.5f), static_cast<int>(layout.viewport.h + 0.5f)};
@@ -622,6 +651,7 @@ int main(int argc, char** argv) {
                                    linux_port::FormatScale(settings.render_scale).c_str());
                 if (settings.stats_full) {
                     ImGui::Text("Game loop %.1f  |  Mem %.0f MB", stats.game_fps, memory_mb);
+                    ImGui::TextUnformatted(system_text.c_str());
                 }
                 ImGui::End();
             }
@@ -641,12 +671,22 @@ int main(int argc, char** argv) {
                 }
                 SDL_DestroySurface(shot);
             }
+            const Uint64 present_from_ns = SDL_GetTicksNS();
             if (!SDL_RenderPresent(renderer)) {
                 Log(std::string("present: ") + SDL_GetError(), true);
                 running = false;
                 exit_code = 1;
             }
             last_present_ns = SDL_GetTicksNS();
+            if (display_sync.Enabled()) {
+                if (playing && !menu && settings.vsync) {
+                    const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+                    display_sync.Present(mh4n::pacing::NowNs(), last_present_ns - present_from_ns,
+                                         mode && mode->refresh_rate > 1.0f ? 1e9 / mode->refresh_rate : 0.0);
+                } else {
+                    display_sync.Reset();
+                }
+            }
             if (last || requests.quit) running = false;
             if (requests.toggle_shadows) mh4n::gpu::native::SetShadows(requests.shadows_value);
             if (requests.toggle_mipmaps) mh4n::gpu::native::SetMipmaps(requests.mipmaps_value);

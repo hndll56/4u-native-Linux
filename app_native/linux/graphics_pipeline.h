@@ -64,7 +64,8 @@ public:
                 int src_w, int src_h,
                 const Settings& settings,
                 int max_tex_dim,
-                int dst_hint_w = 0, int dst_hint_h = 0);
+                int dst_hint_w = 0, int dst_hint_h = 0,
+                bool gpu_resize = false);  // true: uploaded at its own size, PostFx resizes to Internal*()
 
     SDL_Texture* Texture() const { return texture_; }
     int InternalWidth() const { return internal_w_; }

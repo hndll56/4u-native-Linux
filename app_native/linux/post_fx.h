@@ -16,7 +16,8 @@ public:
     bool Init(SDL_Renderer* renderer);
     bool Ready() const { return ready_; }
     // The picture to draw into a `dst_w` x `dst_h` rectangle: `src` itself when nothing is on. Render thread only.
-    SDL_Texture* Run(SDL_Texture* src, int dst_w, int dst_h, const Settings& settings);
+    // `in_w` x `in_h` (0: the source's own): the internal size the passes work at, resized to on the GPU first.
+    SDL_Texture* Run(SDL_Texture* src, int dst_w, int dst_h, const Settings& settings, int in_w = 0, int in_h = 0);
     void Reset();
 
 private:
@@ -25,6 +26,7 @@ private:
     struct Target { SDL_Texture* texture = nullptr; int w = 0, h = 0; };
 
     SDL_Texture* Draw(Pass pass, SDL_Texture* src, int slot, int w, int h, const Uniforms& u);
+    SDL_Texture* Resize(SDL_Texture* src, int w, int h);
     SDL_GPUTexture* Lookup(const unsigned char* pixels, int w, int h, SDL_GPUTextureFormat format, int bytes);
 
     SDL_Renderer* renderer_ = nullptr;
@@ -35,7 +37,7 @@ private:
     SDL_GPUTexture* area_ = nullptr;
     SDL_GPUTexture* search_ = nullptr;
     SDL_GPUTexture* weights_of_ = nullptr;  // the texture the blend pass is bound to
-    Target targets_[6];
+    Target targets_[7];  // the last: the internal-size picture
     bool ready_ = false;
 };
 

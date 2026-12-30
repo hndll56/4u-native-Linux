@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "core/game_source.h"
+#include "core/installation.h"
 #include "core/profiles.h"
 #include "services/fs/dump_source.h"
 
@@ -182,6 +183,18 @@ void Preparation::Run(const PrepareRequest& request) {
     if (ec) return fail("cannot create " + staging.string() + ": " + ec.message());
     if (!std::ofstream(staging / kMarker)) return fail("cannot write in " + staging.string());
 
+    // The build's own files (config/build_tuning.json "space": under 700 MB) and, for a first preparation, the game
+    // data extracted from both dumps.
+    std::uintmax_t need = std::uintmax_t{1024} << 20;
+    if (!request.rebuild_only) {
+        for (const fs::path& dump : {request.game, request.update}) {
+            const std::uintmax_t size = fs::file_size(dump, ec);
+            if (!ec) need += size;
+        }
+        ec.clear();
+    }
+    if (const std::string full = DiskSpaceProblem(staging, need); !full.empty()) return fail(full);
+
     if (request.rebuild_only) {
         Stage(1, "Checking the update file and installation");
         if (request.update.empty() || !fs::is_regular_file(request.update, ec)) {
@@ -274,7 +287,8 @@ bool Preparation::Recompile(const PrepareRequest& request, const fs::path& out, 
         return false;
     }
     std::vector<std::string> args = {request.python, "-u", script.string(), "--linux", "--dump",
-                                     Classify(request.update).path.string(), "--out", out.string()};
+                                     Classify(request.update).path.string(), "--out", out.string(),
+                                     "--jobs-by-memory"};  // (as many compilers as the free memory holds)
     if (!request.mods_user_dir.empty()) {
         args.insert(args.end(), {"--mods", request.mods_user_dir.string()});
     } else {

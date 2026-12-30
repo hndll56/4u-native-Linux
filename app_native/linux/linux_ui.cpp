@@ -21,6 +21,9 @@
 
 namespace linux_port {
 namespace {
+std::string ToolsDir() { return DefaultToolsDir(MH4U_LINUX_TOOLS_DIR).string(); }
+}  // namespace
+namespace {
 
 // The dialog answers on any thread; the frame takes the answer.
 std::mutex g_dialog_mutex;
@@ -475,7 +478,7 @@ void Ui::CheckChosenFiles() {
     const std::string problem = PairProblem(base, update);
     if (!problem.empty()) check_lines_.push_back(problem);
     const std::vector<std::string> missing = MissingDependencies(
-        settings_->tools_dir.empty() ? MH4U_LINUX_TOOLS_DIR : settings_->tools_dir, "python3", settings_->compiler,
+        settings_->tools_dir.empty() ? ToolsDir() : settings_->tools_dir, "python3", settings_->compiler,
         settings_->fetch_compiler);
     check_lines_.insert(check_lines_.end(), missing.begin(), missing.end());
     check_ok_ = problem.empty() && missing.empty();
@@ -499,7 +502,7 @@ void Ui::StartHeavenfall(bool check_upstream, const HeavenfallConfig* config) {
     request.source_root = paths_->profiles.parent_path() / "heavenfall-source";
     request.profile_dir = paths_->profiles / install_.profile.id;
     request.user_dir = UserDir();
-    request.tools = settings_->tools_dir.empty() ? MH4U_LINUX_TOOLS_DIR : settings_->tools_dir;
+    request.tools = settings_->tools_dir.empty() ? ToolsDir() : settings_->tools_dir;
     request.compiler = settings_->compiler;
     request.fetch_compiler = settings_->fetch_compiler;
     request.object_cache = paths_->cache / "objects";
@@ -619,7 +622,7 @@ void Ui::StartPreparation() {
     request.game = base_path_;
     request.update = update_path_;
     request.profiles = paths_->profiles;
-    request.tools = settings_->tools_dir.empty() ? MH4U_LINUX_TOOLS_DIR : settings_->tools_dir;
+    request.tools = settings_->tools_dir.empty() ? ToolsDir() : settings_->tools_dir;
     request.compiler = settings_->compiler;
     request.fetch_compiler = settings_->fetch_compiler;
     // The game's own library is built without the launcher's Heavenfall, which gets a library of its own after.
@@ -1251,7 +1254,7 @@ void Ui::DrawTabMods() {
         req.target_profile_dir = paths_->profiles / active_id;
         req.update = hf.update_rom_path;
         req.profiles = paths_->profiles;
-        req.tools = settings_->tools_dir.empty() ? MH4U_LINUX_TOOLS_DIR : settings_->tools_dir;
+        req.tools = settings_->tools_dir.empty() ? ToolsDir() : settings_->tools_dir;
         req.compiler = settings_->compiler;
         req.fetch_compiler = settings_->fetch_compiler;
         req.mods_user_dir = hf_status_.mod_enabled_in_order ? paths_->user : std::filesystem::path{};
@@ -1339,7 +1342,7 @@ void Ui::DrawTabSystem(Settings& s, bool& dirty, const RuntimeStats& stats, cons
     ImGui::TextWrapped("Status:      %s", install_.Ready() ? "ready" : install_.files_problem.empty()
                        ? install_.runtime_problem.c_str() : install_.files_problem.c_str());
     ImGui::SeparatorText("Dependencies for setup");
-    const auto missing = MissingDependencies(s.tools_dir.empty() ? MH4U_LINUX_TOOLS_DIR : s.tools_dir, "python3",
+    const auto missing = MissingDependencies(s.tools_dir.empty() ? ToolsDir() : s.tools_dir, "python3",
                                              s.compiler, s.fetch_compiler);
     if (missing.empty()) ImGui::TextColored(theme::kJade, "Python, build tools and compiler found.");
     for (const std::string& line : missing) Wrapped(theme::kCrimsonBright, line);

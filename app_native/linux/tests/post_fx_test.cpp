@@ -1,10 +1,13 @@
 // The GPU passes on a real Vulkan device, without a window (lavapipe will do). A slanted black/white edge goes in.
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
+#include "graphics_pipeline.h"
 #include "post_fx.h"
 
 static int failures = 0;
@@ -69,6 +72,33 @@ int main() {
         }
     }
     s.aa_mode = "none";
+    {  // the internal-size resize on the GPU gives the CPU resample's picture
+        std::vector<Uint32> ramp(W * H);
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) ramp[y * W + x] = 0xff000000u | (x * 4) | (y * 4) << 8;
+        SDL_Texture* smooth = SDL_CreateTexture(r, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, W, H);
+        SDL_UpdateTexture(smooth, nullptr, ramp.data(), W * 4);
+        SDL_SetTextureScaleMode(smooth, SDL_SCALEMODE_LINEAR);
+        for (const int size : {W / 2, W * 4 / 5, W * 2}) {
+            std::vector<Uint8> cpu(static_cast<size_t>(size) * size * 4);
+            linux_port::ResampleRgba(reinterpret_cast<const Uint8*>(ramp.data()), W, H, cpu.data(), size, size, "linear");
+            SDL_Texture* out = fx.Run(smooth, size, size, s, size, size);
+            SDL_SetRenderTarget(r, out);
+            SDL_Surface* raw = SDL_RenderReadPixels(r, nullptr);
+            SDL_SetRenderTarget(r, nullptr);
+            SDL_Surface* got = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32);
+            int worst = got->w == size && got->h == size ? 0 : 255;
+            for (int y = 0; worst < 255 && y < size; ++y) {
+                const Uint8* row = static_cast<const Uint8*>(got->pixels) + y * got->pitch;
+                for (int x = 0; x < size * 4; ++x) worst = std::max(worst, std::abs(row[x] - cpu[y * size * 4 + x]));
+            }
+            std::printf("     %d: worst difference %d\n", size, worst);
+            Check(worst <= 2, "GPU resize matches the CPU resample");
+            SDL_DestroySurface(got);
+            SDL_DestroySurface(raw);
+        }
+        SDL_DestroyTexture(smooth);
+    }
     for (const char* f : {"fsr1", "lanczos"}) {
         s.scaling_filter = f;
         const Image i = Read(r, fx.Run(src, W * 3, H * 3, s), (std::string(f) + ".bmp").c_str());

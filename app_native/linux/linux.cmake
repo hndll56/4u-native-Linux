@@ -16,6 +16,8 @@ add_library(mh4u_linux_session STATIC ${CMAKE_CURRENT_LIST_DIR}/linux_session.cp
             ${CMAKE_CURRENT_LIST_DIR}/graphics_pipeline.cpp ${CMAKE_CURRENT_LIST_DIR}/post_fx.cpp
             ${CMAKE_CURRENT_LIST_DIR}/core/game_options.cpp ${CMAKE_CURRENT_LIST_DIR}/core/saves.cpp
             ${CMAKE_CURRENT_LIST_DIR}/vulkan_devices.cpp
+            ${CMAKE_CURRENT_LIST_DIR}/display_sync.cpp ${CMAKE_CURRENT_LIST_DIR}/sys_monitor.cpp
+            ${CMAKE_CURRENT_LIST_DIR}/crash_handler.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/vignette.cpp)
 target_compile_features(mh4u_linux_session PUBLIC cxx_std_20)
 target_compile_options(mh4u_linux_session PRIVATE -Wall -Wextra)
@@ -44,11 +46,21 @@ target_link_libraries(mh4u-linux-core-test PRIVATE ${session})
 
 # Linux desktop install targets (XDG / freedesktop conventions)
 include(GNUInstallDirs)
+set_target_properties(mh4u-linux PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")  # (a bundled SDL3, else the system's)
 install(TARGETS mh4u-linux RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+# What build_game.py reads, so an installed program does not need the source tree.
+install(DIRECTORY ${MH4N_DIR}/tools ${MH4N_DIR}/config DESTINATION ${CMAKE_INSTALL_DATADIR}/mh4u-linux/mh4n
+        PATTERN "__pycache__" EXCLUDE PATTERN "tests" EXCLUDE)
+install(FILES ${MH4N_DIR}/port/src/game_shifts.h DESTINATION ${CMAKE_INSTALL_DATADIR}/mh4u-linux/mh4n/port/src)
+install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../LICENSE ${CMAKE_CURRENT_SOURCE_DIR}/../ADDITIONAL-TERMS
+              ${CMAKE_CURRENT_SOURCE_DIR}/../THIRD_PARTY_NOTICES
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/mh4u-linux)
 install(FILES ${CMAKE_CURRENT_LIST_DIR}/packaging/org.mh4u.linux.unofficial.desktop
         DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES ${CMAKE_CURRENT_LIST_DIR}/packaging/org.mh4u.linux.unofficial.svg
         DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+install(FILES ${CMAKE_CURRENT_LIST_DIR}/packaging/org.mh4u.linux.unofficial.metainfo.xml
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 
 add_executable(mh4u-heavenfall-repo-test ${CMAKE_CURRENT_LIST_DIR}/tests/heavenfall_repo_test.cpp)
 target_link_libraries(mh4u-heavenfall-repo-test PRIVATE ${session})
@@ -58,6 +70,9 @@ target_link_libraries(mh4u-heavenfall-install-test PRIVATE ${session})
 
 add_executable(mh4u-postfx-test ${CMAKE_CURRENT_LIST_DIR}/tests/post_fx_test.cpp)
 target_link_libraries(mh4u-postfx-test PRIVATE ${session})
+
+add_executable(mh4u-platform-test ${CMAKE_CURRENT_LIST_DIR}/tests/platform_test.cpp)
+target_link_libraries(mh4u-platform-test PRIVATE ${session})
 
 add_executable(mh4u-python-env-test ${CMAKE_CURRENT_LIST_DIR}/tests/python_env_test.cpp)
 target_link_libraries(mh4u-python-env-test PRIVATE ${session})

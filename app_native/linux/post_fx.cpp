@@ -142,13 +142,34 @@ SDL_Texture* PostFx::Draw(Pass pass, SDL_Texture* src, int slot, int w, int h, c
     return drawn ? t.texture : nullptr;
 }
 
-SDL_Texture* PostFx::Run(SDL_Texture* src, int dst_w, int dst_h, const Settings& s) {
+// The source at another size, sampled as the source's own scale mode says (which the result keeps).
+SDL_Texture* PostFx::Resize(SDL_Texture* src, int w, int h) {
+    Target& t = targets_[6];
+    if (t.w != w || t.h != h || !t.texture) {
+        if (t.texture) SDL_DestroyTexture(t.texture);
+        t = {SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, w, h), w, h};
+        if (!t.texture) return nullptr;
+        SDL_SetTextureBlendMode(t.texture, SDL_BLENDMODE_NONE);
+    }
+    SDL_ScaleMode mode = SDL_SCALEMODE_LINEAR;
+    SDL_GetTextureScaleMode(src, &mode);
+    SDL_SetTextureScaleMode(t.texture, mode);
+    SDL_SetRenderTarget(renderer_, t.texture);
+    const bool drawn = SDL_RenderTexture(renderer_, src, nullptr, nullptr);
+    SDL_SetRenderTarget(renderer_, nullptr);
+    return drawn ? t.texture : nullptr;
+}
+
+SDL_Texture* PostFx::Run(SDL_Texture* src, int dst_w, int dst_h, const Settings& s, int in_w, int in_h) {
     if (!ready_ || !src || dst_w <= 0 || dst_h <= 0) return src;
     float fw = 0, fh = 0;
     SDL_GetTextureSize(src, &fw, &fh);
     int w = static_cast<int>(fw), h = static_cast<int>(fh);
     SDL_SetTextureBlendMode(src, SDL_BLENDMODE_NONE);
     SDL_Texture* at = src;
+    if (in_w > 0 && in_h > 0 && (in_w != w || in_h != h)) {
+        if (SDL_Texture* resized = Resize(src, in_w, in_h)) at = resized, w = in_w, h = in_h;
+    }
     const float sharpness = std::clamp(s.sharpness, 0, 100) / 100.0f;
     const auto step = [&](SDL_Texture* next) {
         if (next) at = next;

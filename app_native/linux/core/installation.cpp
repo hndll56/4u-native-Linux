@@ -80,4 +80,23 @@ std::vector<std::string> MissingDependencies(const fs::path& tools, const std::s
     return out;
 }
 
+fs::path DefaultToolsDir(const fs::path& source_tools, fs::path bin_dir) {
+    std::error_code ec;
+    if (const char* env = std::getenv("MH4U_TOOLS_DIR"); env != nullptr && *env != '\0') return env;
+    if (bin_dir.empty()) bin_dir = fs::read_symlink("/proc/self/exe", ec).parent_path();
+    const fs::path installed = bin_dir.parent_path() / "share/mh4u-linux/mh4n/tools";
+    if (!bin_dir.empty() && fs::is_regular_file(installed / "build_game.py", ec)) return installed;
+    return source_tools;
+}
+
+std::string DiskSpaceProblem(const fs::path& where, std::uintmax_t need_bytes) {
+    std::error_code ec;
+    fs::path at = where;
+    while (!at.empty() && at != at.parent_path() && !fs::exists(at, ec)) at = at.parent_path();
+    const fs::space_info space = fs::space(at, ec);
+    if (ec || space.available >= need_bytes) return {};  // (unknown: the build itself will say)
+    return "not enough free space in " + at.string() + ": " + std::to_string(space.available >> 20) + " MB free, " +
+           std::to_string(need_bytes >> 20) + " MB needed";
+}
+
 }  // namespace linux_port

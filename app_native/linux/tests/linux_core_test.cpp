@@ -377,6 +377,19 @@ void TestXdgPaths() {
     Check(linux_port::CacheDir() == fs::path("/tmp/mh4u-xdg-cache") / linux_port::kDirName, "XDG_CACHE_HOME");
 }
 
+void TestToolsDirAndSpace(const fs::path& root) {
+    unsetenv("MH4U_TOOLS_DIR");
+    Check(linux_port::DefaultToolsDir("/src/tools", root / "bin") == fs::path("/src/tools"), "tools: the source tree");
+    Write(root / "share/mh4u-linux/mh4n/tools/build_game.py", "");
+    Check(linux_port::DefaultToolsDir("/src/tools", root / "bin") == root / "share/mh4u-linux/mh4n/tools",
+          "tools: beside an installed program");
+    setenv("MH4U_TOOLS_DIR", "/elsewhere", 1);
+    Check(linux_port::DefaultToolsDir("/src/tools", root / "bin") == fs::path("/elsewhere"), "tools: MH4U_TOOLS_DIR");
+    unsetenv("MH4U_TOOLS_DIR");
+    Check(linux_port::DiskSpaceProblem(root / "not/yet/there", 1).empty(), "space: enough");
+    Check(!linux_port::DiskSpaceProblem(root, ~std::uintmax_t{0}).empty(), "space: not enough");
+}
+
 void TestRebuildKeepsLibrary(const fs::path& root) {
     const fs::path tools = root / "tools", profile = root / "profiles" / "game", code = profile / "code";
     Write(root / "update.cia", "u");
@@ -621,6 +634,7 @@ int main() {
     TestInstallation(tmp);
     TestRebuildKeepsLibrary(tmp / "rebuild");
     TestXdgPaths();
+    TestToolsDirAndSpace(tmp / "tools-dir");
     TestProfileOfLibrary(tmp / "lib");
     TestColourAndVignette();
     TestGameOptionsPadAndSaves(tmp / "parity");

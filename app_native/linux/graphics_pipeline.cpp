@@ -343,7 +343,8 @@ bool ScreenTarget::Update(SDL_Renderer* renderer,
                           int src_w, int src_h,
                           const Settings& settings,
                           int max_tex_dim,
-                          int dst_hint_w, int dst_hint_h) {
+                          int dst_hint_w, int dst_hint_h,
+                          bool gpu_resize) {
     if (!pixels || src_w <= 0 || src_h <= 0) return true;
     const size_t expected = static_cast<size_t>(src_w) * static_cast<size_t>(src_h) * 4;
     if (pixels->size() < expected) return true;
@@ -394,7 +395,7 @@ bool ScreenTarget::Update(SDL_Renderer* renderer,
     internal_w_ = internal.width;
     internal_h_ = internal.height;
 
-    const bool need_resample = (target.width != src_w || target.height != src_h);
+    const bool need_resample = !gpu_resize && (target.width != src_w || target.height != src_h);
     const bool need_fxaa = (settings.aa_mode == "fxaa");
     const bool need_grade = settings.post_processing;
     const bool need_colour = !colour_neutral(&settings.colour);

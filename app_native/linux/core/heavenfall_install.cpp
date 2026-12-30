@@ -377,7 +377,7 @@ bool HeavenfallInstaller::Run(const HfInstallRequest& q, const fs::path& staging
     if (!SetHeavenfallInLoadOrder(staging / "user", true, error)) return false;
     std::vector<std::string> build = {python, "-u", (q.tools / "build_game.py").string(), "--linux",
                                       "--dump", q.update.string(), "--out", (staging / "work").string(),
-                                      "--mods", (staging / "user").string()};
+                                      "--mods", (staging / "user").string(), "--jobs-by-memory"};
     if (!q.compiler.empty()) build.insert(build.end(), {"--cc", q.compiler});
     if (q.fetch_compiler) build.push_back("--fetch-compiler");
     if (!q.object_cache.empty()) build.insert(build.end(), {"--object-cache", q.object_cache.string()});
