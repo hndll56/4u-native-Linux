@@ -72,6 +72,19 @@ private:
     mh4n::present::ExternalSharedMemory memory_;
 };
 
+// A picture the renderer has not finished: notes how long it was waited for.
+class Slow final : public mh4n::present::SharedPicture {
+public:
+    void* HardwareBuffer() const override { return nullptr; }
+    mh4n::u64 BufferId() const override { return ~mh4n::u64{1}; }
+    mh4n::u32 BufferWidth() const override { return 1; }
+    mh4n::u32 BufferHeight() const override { return 1; }
+    bool Ready() const override { return false; }
+    int TakeSyncFd() const override { return -1; }
+    bool WaitReady(mh4n::u64 ns) const override { return waits.push_back(ns), false; }
+    mutable std::vector<mh4n::u64> waits;
+};
+
 // Outside the region: magenta, which must never show.
 void Pattern(int x, int y, int frame, unsigned char out[4]) {
     const int rx = x - kX, ry = y - kY;
@@ -155,19 +168,19 @@ int main(int, char**) {
     auto staging = (*backend)->CreateBuffer(desc);
     if (!staging.ok()) return Skip(staging.error());
 
-    std::shared_ptr<rhi::SharedImage> images[3];
+    std::vector<std::shared_ptr<rhi::SharedImage>> images(3);
     for (auto& image : images) {
         auto made = shared->Make(kImageW, kImageH);
         if (!made.ok()) return Skip(made.error());
         image = *made;
     }
-    bool released[3] = {};
-    std::weak_ptr<const Picture> alive[3];
+    std::vector<char> released(3);
+    std::vector<std::weak_ptr<const Picture>> alive(3);
     bool reused_while_read = false;
     // The renderer's side: draw frame `frame` into the next buffer and hand it over. No wait for the GPU here: ZeroCopy
     // does its own (WaitReady).
     const auto draw = [&](int frame) {
-        const int i = frame % 3;
+        const int i = frame % static_cast<int>(images.size());
         reused_while_read = reused_while_read || !alive[i].expired();
         unsigned char* at = (*staging)->Mapped().data();
         for (int y = 0; y < kImageH; ++y) {
@@ -296,6 +309,51 @@ int main(int, char**) {
     SDL_Texture* again = zero_copy.Show(draw(frame), region, kW, kH, plain);
     Check(again && Shown(renderer, again, kW, kH) == *region_pixels(frame), "after a release: imported again, exact");
 
+    // An unfinished picture: the last one stays; two short waits, then the long one.
+    const auto slow = std::make_shared<const Slow>();
+    bool kept = true;
+    for (int i = 0; i < 3; ++i) kept = zero_copy.Show(slow, region, kW, kH, plain) == again && kept;
+    Check(kept, "unfinished picture: the last one stays");
+    Check(slow->waits.size() == 3 && slow->waits[0] < slow->waits[2] && slow->waits[1] == slow->waits[0],
+          "  two short waits, then the long one");
+
+    // More buffers than the import cache holds, the targets changing size too: evicted and replaced images are
+    // retired while submissions that read them may still be in flight.
+    images.resize(30), released.resize(30), alive.resize(30);
+    for (std::size_t i = 3; i < images.size(); ++i) {
+        auto made = shared->Make(kImageW, kImageH);
+        if (!made.ok()) return Skip(made.error());
+        images[i] = *made;
+    }
+    const std::uint64_t imported = zero_copy.GetStats().imports;
+    bool churned = true;
+    for (int i = 0; i < 90; ++i) {
+        const auto picture = draw(++frame);
+        SDL_Texture* texture = zero_copy.Show(picture, region, i % 2 ? 160 : 200, i % 2 ? 120 : 150, both);
+        churned = churned && texture && Shown(renderer, texture, 100, 100).size() == 100 * 100 * 4;
+        SDL_Texture* exact = zero_copy.Show(picture, region, kW, kH, plain);
+        churned = churned && exact && Shown(renderer, exact, kW, kH) == *region_pixels(frame);
+        // (the pixel path too, its upload image changing size)
+        const int side = 16 + i % 3;
+        const auto pixels = std::make_shared<const std::vector<std::uint8_t>>(side * side * 4, 128);
+        churned = churned && zero_copy.Show(pixels, side, side, side, side, plain) != nullptr;
+    }
+    Check(churned, "30 buffers, 90 frames, sizes changing: every picture exact");
+    Check(zero_copy.GetStats().imports - imported >= 60, "  imports were evicted and made again");
+
+    // The same with no readback in between (a readback drains the queue): only here are replaced images and evicted
+    // imports still in use by the GPU. The validation layer is what catches one destroyed too soon.
+    SDL_Texture* last = nullptr;
+    std::shared_ptr<const Picture> final_picture;
+    for (int i = 0; i < 90; ++i) {
+        final_picture = draw(++frame);
+        last = zero_copy.Show(final_picture, region, i % 2 ? 640 : 800, i % 2 ? 480 : 600, both);
+        if (!last) break;
+    }
+    Check(last != nullptr, "90 frames back to back, sizes changing");
+    last = zero_copy.Show(final_picture, region, kW, kH, plain);
+    Check(last && Shown(renderer, last, kW, kH) == *region_pixels(frame), "  the last one exact");
+
     // 4. Another GPU's memory is refused, and the passes carry on with pixels.
     zero_copy.ReleaseTargets();
     const auto foreign = std::make_shared<const Foreign>(*draw(++frame));
@@ -310,6 +368,18 @@ int main(int, char**) {
     zero_copy.ReleaseTargets();
     SDL_DestroyRenderer(renderer);
     zero_copy.Shutdown();
+
+    // A second start on the same window: everything is made again, and let go with submissions unfinished.
+    renderer = zero_copy.CreateRenderer(window, &why);
+    Check(renderer != nullptr, "restart: a new renderer");
+    if (renderer) {
+        SDL_Texture* restarted = zero_copy.Show(draw(++frame), region, kW, kH, plain);
+        Check(restarted && Shown(renderer, restarted, kW, kH) == *region_pixels(frame), "  exact");
+        zero_copy.Show(draw(++frame), region, 640, 480, both);
+        zero_copy.ReleaseTargets();
+        SDL_DestroyRenderer(renderer);
+        zero_copy.Shutdown();
+    }
     SDL_DestroyWindow(window);
     SDL_Quit();
     std::printf("%s\n", failures ? "FAIL" : "PASS");

@@ -48,6 +48,10 @@ constexpr int kMaxSteps = 10;       // (PlanFx makes at most 7)
 constexpr int kInput = kFxSlots;    // the slot of the copied / resized input
 constexpr std::size_t kMaxImports = 24;  // (the renderer keeps 16 buffers at most; sizes change now and then)
 constexpr std::uint64_t kWaitNs = 100'000'000;
+// An unfinished picture while there is one to show: only a short wait. After kMaxMisses in a row the long one again,
+// so a renderer that is always a little behind the window cannot leave the screen standing.
+constexpr std::uint64_t kPollNs = 2'000'000;
+constexpr int kMaxMisses = 2;
 constexpr VkDeviceSize kBlock = 256;  // a uniform block's stride (>= minUniformBufferOffsetAlignment everywhere)
 
 struct Image {
@@ -78,6 +82,7 @@ struct Frame {
     VkDescriptorSet textures[kMaxSteps] = {}, blocks[kMaxSteps] = {};
     std::shared_ptr<const mh4n::present::SharedPicture> held;  // until the fence
     bool timed = false;
+    std::uint64_t serial = 0;  // of its last submission
 };
 // What the passes read first.
 struct Source {
@@ -126,6 +131,11 @@ struct ZeroCopy::Impl {
     VkQueryPool queries = VK_NULL_HANDLE;
     Frame frames[kFrames];
     int next = 0;
+    // Submissions made, and known to have finished. A replaced image waits in `retired` until a submission made after
+    // it was let go has finished (a fence covers everything earlier on the queue, SDL's draws too).
+    std::uint64_t submitted = 0, completed = 0;
+    std::vector<std::pair<std::uint64_t, Image>> retired;
+    int misses = 0;  // pictures in a row that were not finished
     Image area, search;
     Image upload;  // pixels given by the CPU, at their own size
     Target targets[kFxSlots + 1];
@@ -160,6 +170,10 @@ struct ZeroCopy::Impl {
     bool MakeObjects(std::string* why);
     bool MakeImage(Image& out, int w, int h, VkFormat format, VkImageUsageFlags usage);
     void Destroy(Image& image);
+    void Retire(Image& image) {
+        if (image.image) retired.emplace_back(submitted + 1, image);
+        image = {};
+    }
     bool MakeBuffer(Buffer& out, VkDeviceSize size, VkBufferUsageFlags usage);
     void Destroy(Buffer& buffer);
     bool EnsureTarget(int slot, int w, int h);
@@ -178,8 +192,19 @@ struct ZeroCopy::Impl {
     // Pictures whose reading has finished go back to the renderer at once, not when their frame comes round again.
     void ReleaseRead() {
         for (Frame& f : frames) {
-            if (f.held && vkGetFenceStatus(device, f.fence) == VK_SUCCESS) f.held.reset();
+            if ((f.held || f.serial > completed) && vkGetFenceStatus(device, f.fence) == VK_SUCCESS) {
+                f.held.reset();
+                completed = std::max(completed, f.serial);
+            }
         }
+        Collect();
+    }
+    void Collect() {
+        std::erase_if(retired, [&](auto& r) {
+            if (r.first > completed) return false;
+            Destroy(r.second);
+            return true;
+        });
     }
 };
 
@@ -313,7 +338,8 @@ bool ZeroCopy::Impl::MakeImage(Image& out, int w, int h, VkFormat format, VkImag
     allocate.allocationSize = needs.size;
     allocate.memoryTypeIndex = MemoryType(needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     if (allocate.memoryTypeIndex == ~0u) allocate.memoryTypeIndex = MemoryType(needs.memoryTypeBits, 0);
-    if (!Check(vkAllocateMemory(device, &allocate, nullptr, &out.memory), "vkAllocateMemory") ||
+    if (allocate.memoryTypeIndex == ~0u ||
+        !Check(vkAllocateMemory(device, &allocate, nullptr, &out.memory), "vkAllocateMemory") ||
         !Check(vkBindImageMemory(device, out.image, out.memory, 0), "vkBindImageMemory")) {
         return false;
     }
@@ -344,10 +370,16 @@ bool ZeroCopy::Impl::MakeBuffer(Buffer& out, VkDeviceSize size, VkBufferUsageFla
     allocate.allocationSize = needs.size;
     allocate.memoryTypeIndex = MemoryType(
         needs.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    out.size = size;
-    return Check(vkAllocateMemory(device, &allocate, nullptr, &out.memory), "vkAllocateMemory") &&
-           Check(vkBindBufferMemory(device, out.buffer, out.memory, 0), "vkBindBufferMemory") &&
-           Check(vkMapMemory(device, out.memory, 0, VK_WHOLE_SIZE, 0, &out.at), "vkMapMemory");
+    const bool ok = allocate.memoryTypeIndex != ~0u &&
+                    Check(vkAllocateMemory(device, &allocate, nullptr, &out.memory), "vkAllocateMemory") &&
+                    Check(vkBindBufferMemory(device, out.buffer, out.memory, 0), "vkBindBufferMemory") &&
+                    Check(vkMapMemory(device, out.memory, 0, VK_WHOLE_SIZE, 0, &out.at), "vkMapMemory");
+    if (ok) {
+        out.size = size;  // (only a whole buffer has one: the caller keeps it while it is large enough)
+    } else {
+        Destroy(out);
+    }
+    return ok;
 }
 
 void ZeroCopy::Impl::Destroy(Buffer& b) {
@@ -540,6 +572,8 @@ Frame* ZeroCopy::Impl::Begin() {
     }
     f.timed = false;
     f.held.reset();
+    completed = std::max(completed, f.serial);
+    Collect();
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     if (!Check(vkResetCommandBuffer(f.commands, 0), "reset") || !Check(vkBeginCommandBuffer(f.commands, &begin), "begin")) {
@@ -562,6 +596,7 @@ bool ZeroCopy::Impl::Submit(Frame& f) {
         return false;
     }
     f.timed = queries != VK_NULL_HANDLE;
+    f.serial = ++submitted;
     next = (next + 1) % kFrames;
     return true;
 }
@@ -570,6 +605,8 @@ void ZeroCopy::Impl::Idle() {
     if (!device) return;
     vkDeviceWaitIdle(device);
     for (Frame& f : frames) f.held.reset();
+    completed = submitted + 1;  // (nothing is in flight: what waits for a later submission goes too)
+    Collect();
 }
 
 void ZeroCopy::Impl::DropTarget(Target& t) {
@@ -578,8 +615,7 @@ void ZeroCopy::Impl::DropTarget(Target& t) {
         SDL_DestroyTexture(t.texture);
         t.texture = nullptr;
     }
-    vkDeviceWaitIdle(device);
-    Destroy(static_cast<Image&>(t));
+    Retire(t);  // (SDL_DestroyTexture has submitted SDL's own draws of it)
 }
 
 bool ZeroCopy::Impl::EnsureTarget(int slot, int w, int h) {
@@ -595,8 +631,12 @@ bool ZeroCopy::Impl::EnsureTarget(int slot, int w, int h) {
     VkFramebufferCreateInfo fb{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
     fb.renderPass = pass, fb.attachmentCount = 1, fb.pAttachments = &t.view;
     fb.width = static_cast<std::uint32_t>(w), fb.height = static_cast<std::uint32_t>(h), fb.layers = 1;
+    if (!Check(vkCreateFramebuffer(device, &fb, nullptr, &t.framebuffer), "vkCreateFramebuffer")) {
+        DropTarget(t);  // (else the next call would take it for a whole one)
+        return false;
+    }
     ++stats.targets_made;
-    return Check(vkCreateFramebuffer(device, &fb, nullptr, &t.framebuffer), "vkCreateFramebuffer");
+    return true;
 }
 
 Import* ZeroCopy::Impl::ImportOf(const mh4n::present::SharedPicture& picture) {
@@ -682,8 +722,7 @@ Import* ZeroCopy::Impl::ImportOf(const mh4n::present::SharedPicture& picture) {
         for (auto it = imports.begin(); it != imports.end(); ++it) {
             if (it->second.used < oldest->second.used) oldest = it;
         }
-        vkDeviceWaitIdle(device);
-        Destroy(oldest->second);
+        Retire(oldest->second);
         imports.erase(oldest);
     }
     return &imports.emplace(id, im).first->second;
@@ -847,7 +886,11 @@ SDL_Texture* ZeroCopy::Show(const std::shared_ptr<const mh4n::present::SharedPic
     }
     const bool same = !s.shown_of.owner_before(picture) && !picture.owner_before(s.shown_of);
     if (s.output && same && key == s.shown_key) return s.output;
-    if (!picture->WaitReady(kWaitNs)) return s.output;  // (not finished: the last picture again)
+    if (!picture->WaitReady(s.output && s.misses < kMaxMisses ? kPollNs : kWaitNs)) {
+        ++s.misses;
+        return s.output;  // (not finished: the last picture again)
+    }
+    s.misses = 0;
     Import* im = s.ImportOf(*picture);
     if (!im) {
         s.import_failed = true;
@@ -863,7 +906,7 @@ SDL_Texture* ZeroCopy::Show(const std::shared_ptr<const mh4n::present::SharedPic
     // From the renderer (VK_QUEUE_FAMILY_EXTERNAL; the image stays GENERAL) and back after the read.
     constexpr VkPipelineStageFlags kReads = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
     s.Barrier(f->commands, im->image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, 0,
-              VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, kReads,
+              VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT, kReads, kReads,
               VK_QUEUE_FAMILY_EXTERNAL, s.family);
     const Source source{im->image, im->view, im->w, im->h, static_cast<int>(region.x), static_cast<int>(region.y),
                         part_w, part_h};
@@ -901,8 +944,7 @@ SDL_Texture* ZeroCopy::Show(const std::shared_ptr<const std::vector<std::uint8_t
 
     const Uint64 from = SDL_GetTicksNS();
     if (s.upload.w != w || s.upload.h != h) {
-        s.vkDeviceWaitIdle(s.device);
-        s.Destroy(s.upload);
+        s.Retire(s.upload);
         if (!s.MakeImage(s.upload, w, h, kFormat,
                          VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
             s.Destroy(s.upload);
@@ -942,11 +984,12 @@ void ZeroCopy::ReleaseTargets() {
     Impl& s = *impl_;
     if (!s.device || (s.imports.empty() && !s.output && !s.upload.image)) return;
     SDL_FlushRenderer(s.renderer);
-    s.Idle();
     for (Target& t : s.targets) s.DropTarget(t);
-    for (auto& [id, import] : s.imports) s.Destroy(import);
+    for (auto& [id, import] : s.imports) s.Retire(import);
     s.imports.clear();
-    s.Destroy(s.upload);
+    s.Retire(s.upload);
+    s.Idle();  // (after the textures: SDL submits as it destroys them)
+    s.misses = 0;
     s.output = nullptr;
     s.shown_of.reset();
     s.shown_pixels.reset();
