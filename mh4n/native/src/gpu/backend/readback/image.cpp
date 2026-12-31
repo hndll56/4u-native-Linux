@@ -56,13 +56,20 @@ Result<std::vector<u8>> Backend::ReadImage(const Image& image, u32 x, u32 y, u32
     const u64 plane = static_cast<u64>(width) * height;
     const u64 total = plane * texel + (stencil ? plane : 0);
 
-    BufferDesc desc;
-    desc.size = total;
-    desc.heap = Heap::Readback;
-    desc.usage = BufferUsage::Transfer;
-    desc.name = "ReadImage";
-    Result<std::shared_ptr<Buffer>> buffer = CreateBuffer(desc);
-    if (!buffer.ok()) return Error{buffer.error()};
+    // One host buffer kept and grown as needed, not one made and freed per call (held by `mutex`, as every readback).
+    ReadbackData& data = ReadbackState(*impl_);
+    std::lock_guard lock(data.mutex);
+    if (data.image == nullptr || data.image->Size() < total) {
+        BufferDesc desc;
+        desc.size = total;
+        desc.heap = Heap::Readback;
+        desc.usage = BufferUsage::Transfer;
+        desc.name = "ReadImage";
+        Result<std::shared_ptr<Buffer>> made = CreateBuffer(desc);
+        if (!made.ok()) return Error{made.error()};
+        data.image = *made;  // (the old one is idle: every readback waits for its submission)
+    }
+    const std::shared_ptr<Buffer>& buffer = data.image;
 
     BufferImageRegion regions[2];
     regions[0].image_rect = Rect{static_cast<s32>(x), static_cast<s32>(y), width, height};
@@ -75,12 +82,12 @@ Result<std::vector<u8>> Backend::ReadImage(const Image& image, u32 x, u32 y, u32
         count = 2;
     }
     Recorder recorder = core::MakeRecorder(impl_, true);
-    recorder.CopyImageToBuffer(image, **buffer, std::span<const BufferImageRegion>(regions, count));
+    recorder.CopyImageToBuffer(image, *buffer, std::span<const BufferImageRegion>(regions, count));
     readback::SubmitAndWait(*this, std::move(recorder));
 
-    (*buffer)->Invalidate(0, total);
+    buffer->Invalidate(0, total);
     std::vector<u8> bytes(total);
-    std::memcpy(bytes.data(), (*buffer)->Mapped().data(), total);
+    std::memcpy(bytes.data(), buffer->Mapped().data(), total);
     return bytes;
 }
 

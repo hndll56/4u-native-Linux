@@ -3489,6 +3489,9 @@ private:
     // device after a few minutes (4u-native #47): they, and every other GPU, have the target's pictures again, as before
     // 0.1.9.1. MH4N_TARGET_SCREENS=0: the upright copy always; =1: the target's pictures on any GPU (measurement aids).
     bool TargetScreensOn() const {
+#if defined(__linux__) && !defined(__ANDROID__)
+        return false;  // the Linux window's OpenGL draws upright pictures only (no TargetLayout shader there)
+#endif
         static const int env = [] {
             const char* v = std::getenv("MH4N_TARGET_SCREENS");
             return v != nullptr && (*v == '0' || *v == '1') ? *v - '0' : -1;

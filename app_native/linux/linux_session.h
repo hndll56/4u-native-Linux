@@ -24,6 +24,9 @@ namespace linux_port {
 struct Picture {
     std::shared_ptr<const std::vector<mh4n::u8>> pixels;  // RGBA8, upright; the runtime never writes it again
     int width = 0, height = 0;
+    // Zero-copy (zero_copy.h): the renderer's own GPU memory instead of `pixels`; `region` is the screen inside it.
+    std::shared_ptr<const mh4n::present::SharedPicture> shared;
+    mh4n::present::ImageRegion region;
 };
 struct Screens {
     Picture top, bottom;
@@ -54,6 +57,9 @@ public:
 
     // The game thread.
     void Publish(const mh4n::present::DisplayFrame& frame) override;
+    // Before Start: the window can draw the renderer's buffers (ZeroCopy::Ready), so ask for them.
+    void SetSharedPictures(bool on) { shared_pictures_ = on; }
+    bool WantsSharedPictures() const override { return shared_pictures_.load(std::memory_order_relaxed); }
     void Attach(mh4n::Runtime& runtime);  // the boot step
 
     // The app draws the top screen only: said so, the renderer leaves the touch screen's draws out and the display
@@ -65,6 +71,7 @@ public:
 
 private:
     std::atomic<bool> touch_hidden_{false};
+    std::atomic<bool> shared_pictures_{false};
     std::mutex options_mutex_;
     std::vector<std::pair<std::string, std::string>> options_queue_;
 

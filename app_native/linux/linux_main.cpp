@@ -37,6 +37,7 @@
 #include "linux_layout.h"
 #include "linux_paths.h"
 #include "linux_session.h"
+#include "zero_copy.h"
 #include "linux_ui.h"
 #include "mh4n/log.h"
 #include "mh4n/pacing_trace.h"
@@ -192,6 +193,11 @@ int main(int argc, char** argv) {
     // Native Linux desktop integration hints (Wayland/X11 friendly, HiDPI aware).
     SDL_SetAppMetadata("MH4U Linux Port", MH4U_LINUX_VERSION, "org.mh4u.linux.unofficial");
     SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
+    // In a Wayland session ask for Wayland itself: left alone, SDL takes XWayland where the compositor lacks some
+    // protocols. SDL_VIDEO_DRIVER (or SDL_VIDEODRIVER) still decides when set.
+    if (const char* wayland = std::getenv("WAYLAND_DISPLAY"); wayland && *wayland && !SDL_GetHint(SDL_HINT_VIDEO_DRIVER)) {
+        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland,x11");
+    }
 
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         Log(std::string("SDL video: ") + SDL_GetError(), true);
@@ -210,9 +216,30 @@ int main(int argc, char** argv) {
 
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
-    // SDL's GPU renderer runs the picture's passes (post_fx.h); SDL_RENDER_DRIVER set, or no GPU: SDL's own choice.
-    window = SDL_CreateWindow(kTitle, init_w, init_h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
-    if (window && !SDL_GetHint(SDL_HINT_RENDER_DRIVER)) renderer = SDL_CreateGPURenderer(nullptr, window);
+    // MH4U_ZERO_COPY=1 (off unless asked): a Vulkan renderer that shows the game renderer's own memory, passes and
+    // all, with no readback or upload (zero_copy.h). Where it cannot work: the usual renderer.
+    linux_port::ZeroCopy zero_copy;
+    const char* zero_env = std::getenv("MH4U_ZERO_COPY");
+    const bool want_zero_copy =
+        zero_env != nullptr && std::strcmp(zero_env, "1") == 0 && !SDL_GetHint(SDL_HINT_RENDER_DRIVER);
+    window = SDL_CreateWindow(kTitle, init_w, init_h,
+                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
+                                  (want_zero_copy ? SDL_WINDOW_VULKAN : 0));
+    if (!window && want_zero_copy) {  // (no Vulkan windows here)
+        window = SDL_CreateWindow(kTitle, init_w, init_h, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    }
+    if (window && want_zero_copy) {
+        std::string why;
+        renderer = zero_copy.CreateRenderer(window, &why);
+        if (renderer) {
+            Log("zero-copy: on, Vulkan on " + zero_copy.DeviceName());
+        } else {
+            Log("zero-copy: unavailable, the usual path: " + why);
+        }
+    }
+    // Otherwise SDL's GPU renderer runs the picture's passes (post_fx.h); SDL_RENDER_DRIVER set, or no GPU: SDL's own
+    // choice.
+    if (window && !renderer && !SDL_GetHint(SDL_HINT_RENDER_DRIVER)) renderer = SDL_CreateGPURenderer(nullptr, window);
     if (window && !renderer) renderer = SDL_CreateRenderer(window, nullptr);
     if (!renderer) {
         Log(std::string("window: ") + SDL_GetError(), true);
@@ -248,6 +275,7 @@ int main(int argc, char** argv) {
         Ui ui(window, renderer, &settings, &heavenfall, &paths, &preparation);
         ui.SetCapabilities(caps);
         linux_port::GameSession session;
+        session.SetSharedPictures(zero_copy.Ready());
         // MH4U_DRAW_TOUCH=1: the touch screen drawn and read as before (to compare, or if a picture looks wrong).
         const char* draw_touch = std::getenv("MH4U_DRAW_TOUCH");
         session.SetTouchScreenHidden(draw_touch == nullptr || std::strcmp(draw_touch, "1") != 0);
@@ -267,7 +295,9 @@ int main(int argc, char** argv) {
 
         linux_port::ScreenTarget top;
         linux_port::PostFx fx;
-        if (!fx.Init(renderer)) Log(std::string("no GPU passes (SMAA, FSR 1, CAS are off): ") + SDL_GetError());
+        if (!zero_copy.Ready() && !fx.Init(renderer)) {
+            Log(std::string("no GPU passes (SMAA, FSR 1, CAS are off): ") + SDL_GetError());
+        }
         linux_port::RuntimeStats stats;
         // new_frames: pictures the game really finished. A window present of an old picture is not a frame.
         mh4n::u64 rate_new_frames = 0, seen_new_frames = 0, shown_new_frames = ~mh4n::u64{0};
@@ -411,6 +441,7 @@ int main(int argc, char** argv) {
             display_sync.Reset();
             system_text.clear();
             top.Reset();
+            zero_copy.ReleaseTargets();
             fx.ReleaseTargets();  // (not Reset: Init runs once, and the next game needs the passes)
             SDL_SetWindowRelativeMouseMode(window, false);
             ui.Refresh();
@@ -475,6 +506,12 @@ int main(int argc, char** argv) {
                 SDL_WaitEventTimeout(nullptr, preparation.Status().state == linux_port::PrepareState::Running ? 33 : 100);
             }
             while (SDL_PollEvent(&event)) {
+                if (event.type == SDL_EVENT_RENDER_DEVICE_LOST) {
+                    Log("the window's GPU device was lost", true);
+                    running = false;
+                    exit_code = 1;
+                    continue;
+                }
                 if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST) window_dirty = true;
                 if (event.type == SDL_EVENT_QUIT) {
                     running = false;
@@ -550,6 +587,12 @@ int main(int argc, char** argv) {
                     if (perf_log && now_ns - perf_logged_ns >= 10'000'000'000ULL) {
                         perf_logged_ns = now_ns;
                         Log("[perf] " + std::to_string(stats.fps) + " fps  " + system_text);
+                        if (zero_copy.Ready()) {
+                            const auto& z = zero_copy.GetStats();
+                            Log("[perf] zero-copy: shared " + std::to_string(z.shared_frames) + ", uploaded " +
+                                std::to_string(z.uploaded_frames) + ", cpu " + std::to_string(z.record_ms) + " ms, gpu " +
+                                std::to_string(z.gpu_ms) + " ms, images made " + std::to_string(z.targets_made));
+                        }
                     }
                 }
                 rate_at_ns = now_ns;
@@ -583,7 +626,40 @@ int main(int argc, char** argv) {
             SDL_SetRenderDrawColor(renderer, 14, 10, 8, 255);
             SDL_RenderClear(renderer);
 
-            if (playing && screens.count > 0) {
+            // Screens the renderer can't share still come as pixels: the same passes run on those.
+            if (zero_copy.Ready()) mh4n::present::SetSharedPicturesRefused(zero_copy.ImportFailed());
+            if (playing && screens.count > 0 && zero_copy.Ready()) {
+                const SDL_FRect dst{layout.top.x, layout.top.y, layout.top.w, layout.top.h};
+                const int dst_w = static_cast<int>(dst.w + 0.5f), dst_h = static_cast<int>(dst.h + 0.5f);
+                SDL_Texture* picture =
+                    screens.top.shared
+                        ? zero_copy.Show(screens.top.shared, screens.top.region, dst_w, dst_h, settings)
+                        : zero_copy.Show(screens.top.pixels, screens.top.width, screens.top.height, dst_w, dst_h, settings);
+                if (picture != nullptr) {
+                    float src_w = 0, src_h = 0;
+                    SDL_GetTextureSize(picture, &src_w, &src_h);
+                    const bool enlarging = dst.w >= src_w && dst.h >= src_h;
+                    SDL_SetTextureScaleMode(picture, settings.scaling_filter == "nearest" ? SDL_SCALEMODE_NEAREST
+                                                     : settings.scaling_filter == "sharp-bilinear" && enlarging
+                                                         ? SDL_SCALEMODE_PIXELART
+                                                         : SDL_SCALEMODE_LINEAR);
+                    const SDL_Rect clip_rect{static_cast<int>(layout.viewport.x), static_cast<int>(layout.viewport.y),
+                                             static_cast<int>(layout.viewport.w + 0.5f),
+                                             static_cast<int>(layout.viewport.h + 0.5f)};
+                    SDL_SetRenderClipRect(renderer, &clip_rect);
+                    SDL_RenderTexture(renderer, picture, nullptr, &dst);
+                    vignette_set(settings.vignette);
+                    vignette_draw(renderer, dst);
+                    SDL_SetRenderClipRect(renderer, nullptr);
+                    stats.internal_top_w = zero_copy.InternalWidth();
+                    stats.internal_top_h = zero_copy.InternalHeight();
+                }
+                if (zero_copy.DeviceLost()) {
+                    Log("zero-copy: the window's GPU device was lost; restart (MH4U_ZERO_COPY=0 turns zero-copy off)", true);
+                    running = false;
+                    exit_code = 1;
+                }
+            } else if (playing && screens.count > 0) {
                 // Only the top screen is uploaded and drawn.
                 linux_port::Settings upload = settings;
                 if (fx.Ready()) {  // (the GPU does these: the CPU only uploads)
@@ -726,7 +802,9 @@ int main(int argc, char** argv) {
     ImGui_ImplSDLRenderer3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();
+    zero_copy.ReleaseTargets();  // (while the renderer is still there)
     SDL_DestroyRenderer(renderer);
+    zero_copy.Shutdown();  // (the device, after the renderer that used it)
     SDL_DestroyWindow(window);
     SDL_Quit();
     Log("shut down cleanly");

@@ -597,6 +597,11 @@ Result<std::shared_ptr<Backend>> CreateBackend(std::shared_ptr<Instance> instanc
     if (probe.caps.api_version >= MakeApi(1, 1) && std::getenv("MH4N_NO_SHARED_IMAGES") == nullptr) {
         extensions.push_back("VK_KHR_external_memory_win32");
     }
+#elif defined(__linux__)
+    // Images the Linux window's OpenGL reads (gpu/backend/shared: an allocation exported as an opaque fd)
+    if (probe.caps.api_version >= MakeApi(1, 1) && std::getenv("MH4N_NO_SHARED_IMAGES") == nullptr) {
+        extensions.push_back("VK_KHR_external_memory_fd");
+    }
 #endif
     if (surface != VK_NULL_HANDLE) {
         if (!mask.Has(Cap::PresentWait)) {

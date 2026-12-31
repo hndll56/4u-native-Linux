@@ -381,6 +381,23 @@ bool ScreenTarget::Upload(SDL_Renderer* renderer, const uint8_t* pixels, int w, 
     return SDL_SubmitGPUCommandBuffer(commands);
 }
 
+Resolution InternalSize(int src_w, int src_h, const Settings& settings, int max_tex_dim) {
+    Resolution internal;
+    if (settings.resolution_mode == "custom") {
+        internal.width = std::clamp(settings.custom_internal_w, kMinInternalDim, max_tex_dim);
+        internal.height = std::clamp(settings.custom_internal_h, kMinInternalDim, max_tex_dim);
+    } else if (settings.resolution_mode == "native") {
+        internal.width = std::min(src_w, max_tex_dim);
+        internal.height = std::min(src_h, max_tex_dim);
+    } else {
+        // Above 1x the native renderer already drew the picture at --scale (fixed when the game started), so it is
+        // shown as it comes. Dividing by the current setting broke when the setting changed during a game.
+        internal = ComputeInternalResolution(src_w, src_h, std::min(NormalizeRenderScale(settings.render_scale), 1.0),
+                                             max_tex_dim);
+    }
+    return internal;
+}
+
 bool ScreenTarget::Update(SDL_Renderer* renderer,
                           const std::shared_ptr<const std::vector<uint8_t>>& pixels,
                           int src_w, int src_h,
@@ -393,18 +410,7 @@ bool ScreenTarget::Update(SDL_Renderer* renderer,
     if (pixels->size() < expected) return true;
 
     const double rs = NormalizeRenderScale(settings.render_scale);
-    Resolution internal;
-    if (settings.resolution_mode == "custom") {
-        internal.width = std::clamp(settings.custom_internal_w, kMinInternalDim, max_tex_dim);
-        internal.height = std::clamp(settings.custom_internal_h, kMinInternalDim, max_tex_dim);
-    } else if (settings.resolution_mode == "native") {
-        internal.width = std::min(src_w, max_tex_dim);
-        internal.height = std::min(src_h, max_tex_dim);
-    } else {
-        // Above 1x the native renderer already drew the picture at --scale (fixed when the game started), so it is
-        // shown as it comes. Dividing by the current setting broke when the setting changed during a game.
-        internal = ComputeInternalResolution(src_w, src_h, std::min(rs, 1.0), max_tex_dim);
-    }
+    const Resolution internal = InternalSize(src_w, src_h, settings, max_tex_dim);
 
     char sig[256];
     std::snprintf(sig, sizeof sig, "%dx%d|%.1f|%s|%d|%s|%d|%.2f|%.2f|%.2f",

@@ -23,6 +23,7 @@ struct ReadbackData {
     Kind kinds[3];  // 0 colour, 1 depth, 2 depth and stencil
     std::shared_ptr<Buffer> output;   // Readback heap, storage
     std::shared_ptr<Buffer> params;   // Upload heap, uniform
+    std::shared_ptr<Buffer> image;    // Readback heap, ReadImage's
 };
 
 ReadbackData& ReadbackState(Backend::Impl& backend);

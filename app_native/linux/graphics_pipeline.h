@@ -54,6 +54,9 @@ void ApplyColorGradeRgba(std::vector<uint8_t>& rgba, float brightness, float con
 // Alpha is kept. Does nothing when every control is 0.
 void ApplyColourAdjustRgba(std::vector<uint8_t>& rgba, const ColourAdjust& colour);
 
+// The size the picture's passes work at, from the settings' render scale or custom resolution.
+Resolution InternalSize(int src_w, int src_h, const Settings& settings, int max_tex_dim);
+
 // Manages one screen's internal render target buffer + SDL_Texture with safe lazy reallocation.
 class ScreenTarget {
 public:

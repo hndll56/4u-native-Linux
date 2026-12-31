@@ -5,6 +5,7 @@
 get_filename_component(mh4u_tools ${MH4N_DIR}/tools ABSOLUTE)
 
 add_library(mh4u_linux_session STATIC ${CMAKE_CURRENT_LIST_DIR}/linux_session.cpp
+            ${CMAKE_CURRENT_LIST_DIR}/zero_copy.cpp
             ${CMAKE_CURRENT_LIST_DIR}/core/kv_file.cpp ${CMAKE_CURRENT_LIST_DIR}/core/settings.cpp
             ${CMAKE_CURRENT_LIST_DIR}/core/profiles.cpp ${CMAKE_CURRENT_LIST_DIR}/core/game_source.cpp
             ${CMAKE_CURRENT_LIST_DIR}/core/preparation.cpp ${CMAKE_CURRENT_LIST_DIR}/core/launch.cpp
@@ -21,6 +22,9 @@ add_library(mh4u_linux_session STATIC ${CMAKE_CURRENT_LIST_DIR}/linux_session.cp
             ${CMAKE_CURRENT_SOURCE_DIR}/vignette.cpp)
 target_compile_features(mh4u_linux_session PUBLIC cxx_std_20)
 target_compile_options(mh4u_linux_session PRIVATE -Wall -Wextra)
+# (Vulkan's structures are written with their leading members only: the rest are zero)
+set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/zero_copy.cpp TARGET_DIRECTORY mh4u_linux_session
+                            PROPERTIES COMPILE_OPTIONS -Wno-missing-field-initializers)
 target_include_directories(mh4u_linux_session PUBLIC ${CMAKE_CURRENT_LIST_DIR} ${CMAKE_CURRENT_SOURCE_DIR}
                            ${MH4N_DIR}/native/src ${MH4N_DIR}/port/src)
 target_link_libraries(mh4u_linux_session PUBLIC mh4n::all mh4n::app SDL3::SDL3 ${CMAKE_DL_LIBS})
@@ -79,3 +83,7 @@ target_link_libraries(mh4u-python-env-test PRIVATE ${session})
 
 add_executable(mh4u-upload-bench ${CMAKE_CURRENT_LIST_DIR}/tests/upload_bench.cpp)
 target_link_libraries(mh4u-upload-bench PRIVATE ${session})
+
+add_executable(mh4u-zero-copy-test ${CMAKE_CURRENT_LIST_DIR}/tests/zero_copy_test.cpp)
+target_include_directories(mh4u-zero-copy-test PRIVATE ${MH4N_DIR}/native/third_party/vulkan/include)
+target_link_libraries(mh4u-zero-copy-test PRIVATE ${session})

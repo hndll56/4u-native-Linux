@@ -737,6 +737,9 @@ struct Rigs {
         masked.mask = rhi::CapabilityMask{}.With(rhi::Cap::CustomBorderColor);
         if (full) lean = test::RequireBackend(masked);
         if (!full || !lean) return;
+        // The scenes upload mip chains, so say the images hold levels (the renderer does this with mipmaps on).
+        // Without it a unit with mag == min is keyed lod_free and reads level 0 only.
+        mh4n::gpu::fragment::SetTextureLevels(true);
         full_spec = std::make_unique<Rig>(full, false, registry);
         full_uber = std::make_unique<Rig>(full, true, registry);
         lean_spec = std::make_unique<Rig>(lean, false, registry);

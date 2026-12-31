@@ -16,6 +16,12 @@
 #include "gpu/backend/vulkan_access.h"
 #include "mh4n/log.h"
 
+#if defined(__linux__) && !defined(__ANDROID__)
+#define MH4N_SHARED_FD 1  // desktop Linux: opaque fds, for the window's OpenGL (GL_EXT_memory_object_fd)
+#else
+#define MH4N_SHARED_FD 0
+#endif
+
 #if defined(__ANDROID__)
 #include <android/hardware_buffer.h>
 #include <poll.h>
@@ -41,6 +47,16 @@ typedef struct VkMemoryGetWin32HandleInfoKHR_ {
     VkExternalMemoryHandleTypeFlagBits handleType;
 } VkMemoryGetWin32HandleInfoKHR_;
 typedef VkResult(VKAPI_PTR* PFN_vkGetMemoryWin32HandleKHR_)(VkDevice, const VkMemoryGetWin32HandleInfoKHR_*, HANDLE*);
+#elif MH4N_SHARED_FD
+#include <unistd.h>
+
+#include "mh4n/present.h"
+#endif
+
+#if defined(_WIN32)
+#define MH4N_SHARED_HANDLE_TYPE VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT
+#elif MH4N_SHARED_FD
+#define MH4N_SHARED_HANDLE_TYPE VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT
 #endif
 
 namespace mh4n::gpu::rhi {
@@ -126,8 +142,12 @@ struct SharedImages::Impl {
     u64 buffer_usage = 0;  // AHardwareBuffer_UsageFlags
 #if defined(__ANDROID__)
     PFN_vkGetAndroidHardwareBufferPropertiesANDROID get_properties = nullptr;
-#elif defined(_WIN32)
+#elif defined(_WIN32) || MH4N_SHARED_FD
+#if defined(_WIN32)
     PFN_vkGetMemoryWin32HandleKHR_ get_handle = nullptr;
+#else
+    PFN_vkGetMemoryFdKHR get_fd = nullptr;
+#endif
     bool dedicated_only = false;
     VkImageTiling tiling = VK_IMAGE_TILING_OPTIMAL;
     u8 device_uuid[16] = {}, driver_uuid[16] = {};
@@ -153,7 +173,7 @@ std::unique_ptr<SharedImages> SharedImages::Create(const std::shared_ptr<Backend
         if (why != nullptr) *why = std::move(text);
         return nullptr;
     };
-#if defined(_WIN32)
+#if defined(_WIN32) || MH4N_SHARED_FD
     // Windows: an R8G8B8A8 colour target in memory exported as an opaque NT handle, for the PC app's OpenGL. Linear tiling
     // where the device can draw into it so (MH4N_SHARED_TILING=optimal, or `optimal`: optimal tiling): its memory is plain
     // pixels, with no compression or other metadata of the driver's that the GL side, which waits for the picture on the
@@ -162,23 +182,34 @@ std::unique_ptr<SharedImages> SharedImages::Create(const std::shared_ptr<Backend
     // buffer (B521: NVIDIA's refused a top screen's, 2120 or 2176 pixels a row, GL_INVALID_VALUE; its optimal ones are
     // taken).
     if (backend == nullptr) return fail("no backend");
+#if defined(_WIN32)
+    constexpr const char* kMemoryExtension = "VK_KHR_external_memory_win32";
+#else
+    constexpr const char* kMemoryExtension = "VK_KHR_external_memory_fd";
+#endif
     const auto& enabled = backend->EnabledExtensions();
-    if (std::find(enabled.begin(), enabled.end(), "VK_KHR_external_memory_win32") == enabled.end()) {
-        return fail("the device has no VK_KHR_external_memory_win32");
+    if (std::find(enabled.begin(), enabled.end(), kMemoryExtension) == enabled.end()) {
+        return fail(std::string("the device has no ") + kMemoryExtension);
     }
     auto impl = std::make_unique<Impl>();
     impl->backend = backend;
     impl->handles = Handles(*backend);
+#if defined(_WIN32)
     impl->get_handle = reinterpret_cast<PFN_vkGetMemoryWin32HandleKHR_>(
         vkGetDeviceProcAddr(impl->handles.device, "vkGetMemoryWin32HandleKHR"));
     if (impl->get_handle == nullptr) return fail("vkGetMemoryWin32HandleKHR is missing");
+#else
+    impl->get_fd =
+        reinterpret_cast<PFN_vkGetMemoryFdKHR>(vkGetDeviceProcAddr(impl->handles.device, "vkGetMemoryFdKHR"));
+    if (impl->get_fd == nullptr) return fail("vkGetMemoryFdKHR is missing");
+#endif
     VkImageUsageFlags usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                               VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     VkExternalImageFormatProperties external_props = {};
     const auto exportable = [&](VkImageTiling tiling) {
         VkPhysicalDeviceExternalImageFormatInfo external_info = {};
         external_info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO;
-        external_info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+        external_info.handleType = MH4N_SHARED_HANDLE_TYPE;
         VkPhysicalDeviceImageFormatInfo2 info = {};
         info.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2;
         info.pNext = &external_info;
@@ -196,13 +227,15 @@ std::unique_ptr<SharedImages> SharedImages::Create(const std::shared_ptr<Backend
                props.imageFormatProperties.maxExtent.width >= 4096 && props.imageFormatProperties.maxExtent.height >= 4096;
     };
     const char* tiling_env = std::getenv("MH4N_SHARED_TILING");
-    const bool want_optimal = optimal || (tiling_env != nullptr && std::string(tiling_env) == "optimal");
+    // (Linux: optimal unless MH4N_SHARED_TILING=linear; the reader is the same Mesa or vendor driver)
+    const bool want_optimal = optimal || (MH4N_SHARED_FD ? tiling_env == nullptr || std::string(tiling_env) != "linear"
+                                                         : tiling_env != nullptr && std::string(tiling_env) == "optimal");
     if (!want_optimal && exportable(VK_IMAGE_TILING_LINEAR)) {
         impl->tiling = VK_IMAGE_TILING_LINEAR;
     } else if (exportable(VK_IMAGE_TILING_OPTIMAL)) {
         impl->tiling = VK_IMAGE_TILING_OPTIMAL;
     } else {
-        return fail("the device cannot export an R8G8B8A8 colour target as an NT handle");
+        return fail("the device cannot export an R8G8B8A8 colour target");
     }
     impl->usage = usage;
     impl->dedicated_only =
@@ -215,7 +248,7 @@ std::unique_ptr<SharedImages> SharedImages::Create(const std::shared_ptr<Backend
     vkGetPhysicalDeviceProperties2(impl->handles.physical_device, &device_props);
     std::memcpy(impl->device_uuid, ids.deviceUUID, 16);
     std::memcpy(impl->driver_uuid, ids.driverUUID, 16);
-    MH4N_LOG(Info, kLog, "rhi: shared images (opaque NT handles, {} tiling{}), the reader waits on the CPU",
+    MH4N_LOG(Info, kLog, "rhi: shared images (opaque handles, {} tiling{}), the reader waits on the CPU",
              impl->tiling == VK_IMAGE_TILING_LINEAR ? "linear" : "optimal", impl->dedicated_only ? ", dedicated allocations" : "");
     return std::make_unique<SharedImages>(std::move(impl));
 #elif !defined(__ANDROID__)
@@ -308,7 +341,7 @@ std::unique_ptr<SharedImages> SharedImages::Create(const std::shared_ptr<Backend
 }
 
 bool SharedImages::Linear() const {
-#if defined(_WIN32)
+#if defined(_WIN32) || MH4N_SHARED_FD
     return impl_->tiling == VK_IMAGE_TILING_LINEAR;
 #else
     return false;
@@ -316,7 +349,7 @@ bool SharedImages::Linear() const {
 }
 
 Result<std::shared_ptr<SharedImage>> SharedImages::Make(u32 width, u32 height) {
-#if defined(_WIN32)
+#if defined(_WIN32) || MH4N_SHARED_FD
     Impl& s = *impl_;
     const VkDevice device = s.handles.device;
     auto image_impl = std::make_unique<SharedImage::Impl>();
@@ -326,7 +359,7 @@ Result<std::shared_ptr<SharedImage>> SharedImages::Make(u32 width, u32 height) {
     image_impl->id = g_next_id.fetch_add(1);
     VkExternalMemoryImageCreateInfo external = {};
     external.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO;
-    external.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+    external.handleTypes = MH4N_SHARED_HANDLE_TYPE;
     VkImageCreateInfo create = {};
     create.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     create.pNext = &external;
@@ -370,7 +403,7 @@ Result<std::shared_ptr<SharedImage>> SharedImages::Make(u32 width, u32 height) {
     VkExportMemoryAllocateInfo export_info = {};
     export_info.sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO;
     export_info.pNext = &dedicated;
-    export_info.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+    export_info.handleTypes = MH4N_SHARED_HANDLE_TYPE;
     VkMemoryAllocateInfo allocate = {};
     allocate.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
     allocate.pNext = &export_info;
@@ -383,10 +416,11 @@ Result<std::shared_ptr<SharedImage>> SharedImages::Make(u32 width, u32 height) {
     if (vkBindImageMemory(device, image_impl->vk_image, image_impl->memory, 0) != VK_SUCCESS) {
         return Error{"vkBindImageMemory of an exportable image failed"};
     }
+#if defined(_WIN32)
     VkMemoryGetWin32HandleInfoKHR_ get = {};
     get.sType = VK_STRUCTURE_TYPE_MEMORY_GET_WIN32_HANDLE_INFO_KHR;
     get.memory = image_impl->memory;
-    get.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+    get.handleType = MH4N_SHARED_HANDLE_TYPE;
     HANDLE handle = nullptr;
     if (s.get_handle(device, &get, &handle) != VK_SUCCESS || handle == nullptr) {
         return Error{"vkGetMemoryWin32HandleKHR failed"};
@@ -405,6 +439,30 @@ Result<std::shared_ptr<SharedImage>> SharedImages::Make(u32 width, u32 height) {
         if (m->handle != nullptr) CloseHandle(m->handle);
         delete m;
     });
+#else
+    VkMemoryGetFdInfoKHR get = {};
+    get.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR;
+    get.memory = image_impl->memory;
+    get.handleType = MH4N_SHARED_HANDLE_TYPE;
+    int fd = -1;
+    if (s.get_fd(device, &get, &fd) != VK_SUCCESS || fd < 0) {
+        return Error{"vkGetMemoryFdKHR failed"};
+    }
+    auto* memory = new present::ExternalSharedMemory;
+    memory->fd = fd;
+    memory->size = needs.size;
+    memory->width = width;
+    memory->height = height;
+    memory->dedicated = true;
+    memory->linear = s.tiling == VK_IMAGE_TILING_LINEAR;
+    std::memcpy(memory->device_uuid, s.device_uuid, 16);
+    std::memcpy(memory->driver_uuid, s.driver_uuid, 16);
+    image_impl->buffer = std::shared_ptr<void>(memory, [](void* p) {
+        auto* m = static_cast<present::ExternalSharedMemory*>(p);
+        if (m->fd >= 0) close(m->fd);
+        delete m;
+    });
+#endif
     Result<std::shared_ptr<Image>> wrapped =
         WrapExternalImage(*s.backend, image_impl->vk_image, Format::Rgba8Unorm, width, height);
     if (!wrapped.ok()) {

@@ -22,8 +22,10 @@ MH4N_REGISTER(mh4n::BootStep, "zz.linux.window", mh4n::BootStep{mh4n::Phase::Sta
 void Take(const std::optional<mh4n::present::ScreenImage>& image, Picture& out) {
     if (!image) {
         out = {};  // (the screen is off)
-    } else if (image->IsCpu() && image->Valid()) {  // (this sink wants no shared pictures)
-        out = {image->pixels, static_cast<int>(image->width), static_cast<int>(image->height)};
+    } else if (image->IsCpu() && image->Valid()) {
+        out = {image->pixels, static_cast<int>(image->width), static_cast<int>(image->height), {}, {}};
+    } else if (image->IsShared() && image->Valid()) {
+        out = {{}, static_cast<int>(image->width), static_cast<int>(image->height), image->shared, image->region};
     }
 }
 
@@ -144,9 +146,11 @@ void GameSession::SetTouch(std::optional<Touch> touch) {
 void GameSession::Publish(const mh4n::present::DisplayFrame& frame) {
     std::lock_guard lock(screens_mutex_);  // (held for two pointer copies: the game never waits on drawing)
     const auto prev_top = screens_.top.pixels;
+    const auto prev_shared = screens_.top.shared;
     Take(frame.top, screens_.top);
     Take(frame.bottom, screens_.bottom);
-    if (screens_.top.pixels && screens_.top.pixels != prev_top) {
+    if ((screens_.top.pixels && screens_.top.pixels != prev_top) ||
+        (screens_.top.shared && screens_.top.shared != prev_shared)) {
         ++screens_.new_frames;
     }
     screens_.game_frame = frame.game_frame;

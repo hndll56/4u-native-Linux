@@ -1,0 +1,15 @@
+One more optional device extension a caller can name: VK_KHR_external_memory_fd (images whose memory the Linux
+window's OpenGL imports through an opaque fd, GL_EXT_memory_object_fd).
+
+diff --git a/plume_vulkan.cpp b/plume_vulkan.cpp
+--- a/plume_vulkan.cpp
++++ b/plume_vulkan.cpp
+@@ -100,6 +100,8 @@
+         // mh4n (patch 24): memory shared with the same driver's OpenGL on Windows (an NT handle); only when the caller
+         // names it.
+         "VK_KHR_external_memory_win32",
++        // mh4n (patch 25): the same on desktop Linux (an opaque fd); only when the caller names it.
++        "VK_KHR_external_memory_fd",
+         // mh4n (patch 16): memory shared with the system's other graphics APIs (Android's hardware buffers) and the
+         // sync file of a fence; only when the caller names them.
+         "VK_ANDROID_external_memory_android_hardware_buffer",

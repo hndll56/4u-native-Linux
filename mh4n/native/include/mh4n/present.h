@@ -116,7 +116,9 @@ struct TargetLayout {
 // the Vulkan device's and driver's (VkPhysicalDeviceIDProperties), for the reader to check its GL is on the same GPU and
 // driver (GL_DEVICE_UUID_EXT, GL_DRIVER_UUID_EXT).
 struct Win32SharedMemory {
-    void* handle = nullptr;     // a HANDLE
+    void* handle = nullptr;     // a HANDLE (Windows)
+    int fd = -1;                // desktop Linux: an opaque fd instead (VK_KHR_external_memory_fd). The renderer's: an
+                                // importer passes a dup() of it to GL, which takes that copy over.
     u64 size = 0;               // the allocation's size in bytes
     u32 width = 0, height = 0;  // the image: R8G8B8A8, one level, in the tiling `linear` says
     bool dedicated = true;      // a dedicated allocation (GL_DEDICATED_MEMORY_OBJECT_EXT)
@@ -124,6 +126,7 @@ struct Win32SharedMemory {
     u8 device_uuid[16] = {};
     u8 driver_uuid[16] = {};
 };
+using ExternalSharedMemory = Win32SharedMemory;  // (the same description on Windows and desktop Linux)
 
 // A screen's picture in memory the system's own graphics read with no copy (an AHardwareBuffer on Android), drawn by the
 // renderer on the GPU: what a sink that asks for it (ScreenSink::WantsSharedPictures) gets where the renderer has the
