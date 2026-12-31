@@ -248,6 +248,9 @@ int main(int argc, char** argv) {
         Ui ui(window, renderer, &settings, &heavenfall, &paths, &preparation);
         ui.SetCapabilities(caps);
         linux_port::GameSession session;
+        // MH4U_DRAW_TOUCH=1: the touch screen drawn and read as before (to compare, or if a picture looks wrong).
+        const char* draw_touch = std::getenv("MH4U_DRAW_TOUCH");
+        session.SetTouchScreenHidden(draw_touch == nullptr || std::strcmp(draw_touch, "1") != 0);
         mapper.on_state = [&session](const mh4n::InputState& state) { session.SetInput(state); };
 
         if (args.page == "setup") ui.ShowSetup();

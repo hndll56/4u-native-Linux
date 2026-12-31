@@ -190,6 +190,10 @@ void SessionTest(const std::string& gpu) {
             return session.Done() || (PixelIs(s.top, 255, 0, 0) && PixelIs(s.bottom, 0, 255, 0));
         }));
         const auto screens = session.Latest();
+        CHECK(!session.ScreenHidden(1));  // (both screens unless the app says otherwise)
+        session.SetTouchScreenHidden(true);
+        CHECK(session.ScreenHidden(1) && !session.ScreenHidden(0));
+        session.SetTouchScreenHidden(false);
         CHECK(screens.top.width == 400 && screens.bottom.width == 320);
         CHECK(PixelIs(screens.top, 255, 0, 0));
         CHECK(PixelIs(screens.bottom, 0, 255, 0));

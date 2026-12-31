@@ -440,7 +440,9 @@ bool ScreenTarget::Update(SDL_Renderer* renderer,
 
     const bool need_resample = !gpu_resize && (target.width != src_w || target.height != src_h);
     const bool need_fxaa = (settings.aa_mode == "fxaa");
-    const bool need_grade = settings.post_processing;
+    // Neutral values change nothing: without this the frame was still copied to work_ before the upload.
+    const bool need_grade = settings.post_processing &&
+                            (settings.brightness != 0.0f || settings.contrast != 1.0f || settings.gamma != 1.0f);
     const bool need_colour = !colour_neutral(&settings.colour);
 
     const uint8_t* upload_ptr = pixels->data();

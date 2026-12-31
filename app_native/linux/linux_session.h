@@ -56,7 +56,15 @@ public:
     void Publish(const mh4n::present::DisplayFrame& frame) override;
     void Attach(mh4n::Runtime& runtime);  // the boot step
 
+    // The app draws the top screen only: said so, the renderer leaves the touch screen's draws out and the display
+    // builds no picture of it (no decode, no GPU readback). Off by default, for sinks that read both screens.
+    void SetTouchScreenHidden(bool hidden) { touch_hidden_.store(hidden, std::memory_order_relaxed); }
+    bool ScreenHidden(mh4n::u32 screen) const override {
+        return screen == 1 && touch_hidden_.load(std::memory_order_relaxed);
+    }
+
 private:
+    std::atomic<bool> touch_hidden_{false};
     std::mutex options_mutex_;
     std::vector<std::pair<std::string, std::string>> options_queue_;
 
